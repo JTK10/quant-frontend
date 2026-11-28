@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Activity, BarChart2, Brain, ChevronRight, Zap, TrendingUp, Crosshair, Target, Layers, Cat, Bot, Radar } from "lucide-react";
+import { BarChart2, Brain, ChevronRight, Zap, TrendingUp, Target, Layers, Cat, Bot } from "lucide-react";
 import { useEffect, useState } from "react";
 
 const PantherIcon = (props: any) => (
@@ -51,28 +51,6 @@ const CaracalIcon = (props: any) => (
     <path d="M 15.5 11 L 13.5 11.5" /> {/* Right eye */}
     <path d="M 10.5 15 L 13.5 15 L 12 17 Z" /> {/* Nose */}
     <path d="M 12 17 L 12 18.5" />    {/* Mouth */}
-  </svg>
-);
-
-const LynxIcon = (props: any) => (
-  <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" {...props}>
-    {/* Ear tufts — shorter and set wider than the caracal's, which are the
-        tallest of any cat and already carry that silhouette on this nav */}
-    <path d="M 7 8.5 L 5.5 2.5 L 10 6" />
-    <path d="M 5.5 2.5 L 5 1.2" />
-    <path d="M 17 8.5 L 18.5 2.5 L 14 6" />
-    <path d="M 18.5 2.5 L 19 1.2" />
-    <path d="M 10 6 C 11 5.4, 13 5.4, 14 6" /> {/* Crown */}
-    {/* Broad face tapering to a narrow chin */}
-    <path d="M 7 8.5 C 6.6 11.5, 8 14.5, 12 16.8 C 16 14.5, 17.4 11.5, 17 8.5" />
-    {/* The flared cheek ruff — the lynx's real signature, and what separates
-        this glyph from the caracal at 24px */}
-    <path d="M 6.8 10.5 L 3.6 12.6 L 6.2 13.6 L 4.4 16.2" />
-    <path d="M 17.2 10.5 L 20.4 12.6 L 17.8 13.6 L 19.6 16.2" />
-    <path d="M 9.4 10.6 L 10.9 11" />   {/* Left eye */}
-    <path d="M 14.6 10.6 L 13.1 11" />  {/* Right eye */}
-    <path d="M 10.9 13 L 13.1 13 L 12 14.4 Z" /> {/* Nose */}
-    <path d="M 12 14.4 L 12 15.8" />    {/* Mouth */}
   </svg>
 );
 
@@ -138,11 +116,6 @@ const NAV_ITEMS: any[] = [
   { href: "/sector", icon: BarChart2, label: "Sector Scope", color: "#fce205", rgb: "252,226,5" },
   { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
   { href: "/kairos", icon: Bot, label: "Kairos", color: "#22d3ee", rgb: "34,211,238" },
-  { href: "/lynx", icon: LynxIcon, label: "Lynx", color: "#a78bfa", rgb: "167,139,250" },
-  { href: "/osprey", icon: Radar, label: "Osprey", color: "#9bd2ff", rgb: "155,210,255" },
-  { href: "/sol", icon: Target, label: "Sol", color: "#76c8ed", rgb: "118,200,237" },
-  { href: "/viper", icon: Activity, label: "Viper", color: "#34d399", rgb: "52,211,153" },
-  { href: "/viper-signal", icon: Crosshair, label: "Viper Signal", color: "#34d399", rgb: "52,211,153" },
 // Hidden from navigation at user request (2026-11-01). Routes and services remain available.
 // { href: "/pallas", icon: Cat, label: "Pallas", color: "#5ad9ee", rgb: "90,217,238" },
 // { href: "/irbis", icon: Radar, label: "Irbis", color: "#5ee4c0", rgb: "94,228,192" },
@@ -308,7 +281,6 @@ export default function NavSidebar({hidden=false}:{hidden?:boolean}) {
             <Link
               key={href}
               href={href}
-              prefetch={href === "/viper-signal" ? false : undefined}
               aria-current={active ? "page" : undefined}
               className="min-w-[140px] rounded-lg border px-2.5 py-2 transition-all duration-300 lg:min-w-0 mb-1"
               style={{
