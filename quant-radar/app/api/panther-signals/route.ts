@@ -3,14 +3,16 @@ import { NextRequest, NextResponse } from "next/server";
 import { normalizePantherSignals, getTodayIstDate } from "@/utils/backend";
 import {projectLupusHistory} from '@/utils/lupusHistory';
 import {resultCache} from '@/utils/resultCache';
-import {projectRustySnapshot,rustyHistoryCache,rustyHistoryResponse,type RustyCleanRunnerDay} from '@/utils/rustyHistory';
+import {projectRustySnapshot,rustyHistoryCache,rustyHistoryResponse,type RustyCleanRunnerDay,type RustyPullbackDay} from '@/utils/rustyHistory';
 import {compactKairosEvents} from '@/utils/kairos';
 import {readRustyRvolArchive} from '@/utils/rustyRvolArchive';
 import {readRustyNovemberArchive} from '@/utils/rustyNovemberArchive';
 import {enrichRustySessionRfac} from '@/utils/rfac';
 import cleanRunnerArchive from '@/data/rusty-clean-runners.json';
+import pullbackArchive from '@/data/rusty-pullback-v54.json';
 
 const cleanRunnerByDate=((cleanRunnerArchive as unknown) as {dates?:Record<string,RustyCleanRunnerDay>}).dates??{};
+const pullbackByDate=((pullbackArchive as unknown) as {dates?:Record<string,RustyPullbackDay>}).dates??{};
 
 export const dynamic = "force-dynamic";
 
@@ -307,9 +309,10 @@ async function buildPayload(
   // the selection calculation remain redacted before serialization.
   const isoDate=`${targetDate.slice(0,4)}-${targetDate.slice(4,6)}-${targetDate.slice(6,8)}`;
   const crDay=cleanRunnerByDate[isoDate];
+  const pbDay=pullbackByDate[isoDate];
   rows = rows.map((snapshot: any) => {
     if (snapshot.source !== "rusty") return snapshot;
-    return projectRustySnapshot(snapshot,undefined,crDay);
+    return projectRustySnapshot(snapshot,undefined,crDay,pbDay);
   });
   if(lupusView)return projectLupusHistory(rows,targetDate.slice(0,4)+'-'+targetDate.slice(4,6)+'-'+targetDate.slice(6,8));
   const snapshots=normalizePantherSignals(rows);
@@ -354,11 +357,12 @@ export async function GET(request: NextRequest) {
       const history=await historyCache(targetDate,forceRefresh?0:historical?300000:10000,forceRefresh?null:requestedCut,async()=>{
         const isoDate=`${targetDate.slice(0,4)}-${targetDate.slice(4,6)}-${targetDate.slice(6,8)}`;
         const crDay=cleanRunnerByDate[isoDate];
+        const pbDay=pullbackByDate[isoDate];
         const archivedNov=historical?await readRustyNovemberArchive(targetDate):undefined;
         const raw=archivedNov&&archivedNov.length>0?archivedNov:await getRawByDate(targetDate,'rusty');
         const rows=raw.filter(s=>s.source==='rusty').sort((a,b)=>Number(a.ts??0)-Number(b.ts??0)||String(a.cut||a.time||'').localeCompare(String(b.cut||b.time||'')));
         const rvol=historical?await readRustyRvolArchive(targetDate):undefined;
-        const projected=rows.map(s=>projectRustySnapshot(s,rvol,crDay));
+        const projected=rows.map(s=>projectRustySnapshot(s,rvol,crDay,pbDay));
         enrichRustySessionRfac(projected,isoDate);
         return normalizePantherSignals(projected);
       });

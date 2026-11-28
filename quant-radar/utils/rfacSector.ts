@@ -26,6 +26,10 @@ export type RfacStockRow = {
   clearBull: 0 | 3 | 5;
   clearBear: 0 | 3 | 5;
   clearLevels: [number, number, number, number] | null; // [hi3, hi5, lo3, lo5]
+  pbScore: number | null;
+  pbTier: 0 | 1 | 2 | 3; // 0=none, 1=Early(45-49), 2=Watch(50-54), 3=Ready(>=55)
+  pbCut: string;
+  pbDir: 'BULL' | 'BEAR' | '';
 };
 
 export type RfacSectorRow = {
@@ -120,6 +124,11 @@ export function buildRfacSectorScope(
       const rawLevels = Array.isArray(r.cs_l) && r.cs_l.length === 4 && r.cs_l.every((v) => rfacNum(v) !== null)
         ? (r.cs_l as [number, number, number, number])
         : null;
+      const pbTier: 0 | 1 | 2 | 3 = r.pb_t === 3 ? 3 : r.pb_t === 2 ? 2 : r.pb_t === 1 ? 1 : 0;
+      const pbScore = pbTier > 0 ? rfacNum(r.pb_s) : null;
+      const pbCut = pbTier > 0 && typeof r.pb_cut === 'string' ? r.pb_cut : '';
+      const rawPbDir = typeof r.pb_dir === 'string' ? r.pb_dir.toUpperCase() : '';
+      const pbDir: 'BULL' | 'BEAR' | '' = pbTier > 0 && (rawPbDir === 'BULL' || rawPbDir === 'BEAR') ? (rawPbDir as 'BULL' | 'BEAR') : '';
 
       const next: RfacStockRow = {
         symbol,
@@ -145,10 +154,14 @@ export function buildRfacSectorScope(
         clearBull,
         clearBear,
         clearLevels: rawLevels,
+        pbScore,
+        pbTier,
+        pbCut,
+        pbDir,
       };
 
       const prev = rows.get(symbol);
-      if (!prev || (prev.rfac === null && next.rfac !== null)) {
+      if (!prev || (prev.rfac === null && next.rfac !== null) || (prev.pbTier === 0 && next.pbTier > 0)) {
         rows.set(symbol, next);
       }
     }

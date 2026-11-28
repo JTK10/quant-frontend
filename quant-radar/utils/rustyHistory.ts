@@ -4,10 +4,13 @@ type Snapshot=Record<string,unknown>;
 export type RustyRvolPoints=Record<string,Record<string,[number,number,boolean|null]>>;
 export type RustyCleanRunnerTuple=[string,number,string,number]; // [cut_ist, tier, lane, score]
 export type RustyCleanRunnerDay={bull?:Record<string,RustyCleanRunnerTuple>;bear?:Record<string,RustyCleanRunnerTuple>};
+export type RustyPullbackTuple=[string,number,number]; // [cut_ist, score_pct, tier(1=Early,2=Watch,3=Ready)]
+export type RustyPullbackDay={bull?:Record<string,RustyPullbackTuple>;bear?:Record<string,RustyPullbackTuple>};
 
-export function projectRustySnapshot(snapshot:Snapshot,rvol?:RustyRvolPoints,cleanRunners?:RustyCleanRunnerDay){
+export function projectRustySnapshot(snapshot:Snapshot,rvol?:RustyRvolPoints,cleanRunners?:RustyCleanRunnerDay,pullbacks?:RustyPullbackDay){
   const cut=String(snapshot.cut||snapshot.time||'').slice(0,5);
   const validCut=/^\d{2}:\d{2}$/.test(cut);
+  const nativePb=snapshot.pb_v===1;
   const visible=(side:unknown,sideKey:'bull'|'bear')=>Array.isArray(side)?side.map(value=>{
     const original=value as Record<string,unknown>;
     const nearby=original.nearby_oi;
@@ -30,6 +33,20 @@ export function projectRustySnapshot(snapshot:Snapshot,rvol?:RustyRvolPoints,cle
     const cr_lane=nativeCrActive?(typeof row.cr_lane==='string'?row.cr_lane:null):savedCrActive?String(savedCr![2]):null;
     const cr_cut=nativeCrActive?(nativeCrCut??(validCut?cut:null)):savedCrActive?String(savedCr![0]):null;
     const cr_score=nativeCrActive?(typeof row.cr_score==='number'&&Number.isFinite(row.cr_score)?row.cr_score:null):savedCrActive?Number(savedCr![3]):null;
+    // Causal Pullback AI v5.4 projection: native live pb_v===1 takes precedence verbatim,
+    // otherwise packaged causal Pullback lookup fires strictly when cut >= pbTuple[0].
+    const nativePbCut=typeof row.pb_cut==='string'&&/^\d{2}:\d{2}$/.test(row.pb_cut)?row.pb_cut:null;
+    const nativePbActive=(row.pb_t===1||row.pb_t===2||row.pb_t===3)&&(!nativePbCut||!validCut||nativePbCut<=cut);
+    const rowSym=String(row.s||'').trim().toUpperCase();
+    const savedPb=!nativePb&&!nativePbActive&&validCut
+      ?(pullbacks?.[sideKey]?.[rowSym]??pullbacks?.[sideKey==='bull'?'bear':'bull']?.[rowSym]):undefined;
+    const savedPbSide=!nativePb&&!nativePbActive&&validCut
+      ?(pullbacks?.[sideKey]?.[rowSym]?(sideKey==='bull'?'BULL':'BEAR'):pullbacks?.[sideKey==='bull'?'bear':'bull']?.[rowSym]?(sideKey==='bull'?'BEAR':'BULL'):null):null;
+    const savedPbActive=Array.isArray(savedPb)&&savedPb.length>=3&&typeof savedPb[0]==='string'&&savedPb[0]<=cut;
+    const pb_s=nativePbActive?(typeof row.pb_s==='number'&&Number.isFinite(row.pb_s)?row.pb_s:null):savedPbActive?Number(savedPb![1]):null;
+    const pb_t=nativePbActive?Number(row.pb_t):savedPbActive?Number(savedPb![2]):null;
+    const pb_cut=nativePbActive?(nativePbCut??(validCut?cut:null)):savedPbActive?String(savedPb![0]):null;
+    const pb_dir=nativePbActive?(typeof row.pb_dir==='string'?row.pb_dir:(sideKey==='bull'?'BULL':'BEAR')):savedPbActive?savedPbSide:null;
     const projected={s:row.s,mv:row.mv,brk:row.brk,bt:row.bt,ls:row.ls,p:row.rusty_pct,rr:row.rusty_rank,dr:row.rk??null,
       pi:row.put_inc_rank,ci:row.call_inc_rank,w:row.mr,ce:row.ce_pct??null,pe:row.pe_pct??null,
       ce_pct:row.ce_pct??null,pe_pct:row.pe_pct??null,oi_bias:row.oi_bias??null,flow_type:row.flow_type??null,
@@ -50,13 +67,15 @@ export function projectRustySnapshot(snapshot:Snapshot,rvol?:RustyRvolPoints,cle
       rfac_pk:typeof row.rfac_pk==='string'?row.rfac_pk:null,
       cs_b:row.cs_b===3||row.cs_b===5?row.cs_b:null,
       cs_s:row.cs_s===3||row.cs_s===5?row.cs_s:null,
-      cs_l:Array.isArray(row.cs_l)&&row.cs_l.length===4?row.cs_l:null};
+      cs_l:Array.isArray(row.cs_l)&&row.cs_l.length===4?row.cs_l:null,
+      pb_s,pb_t,pb_cut,pb_dir};
     // Omitted unavailable fields render identically and avoid repeated null keys.
     return Object.fromEntries(Object.entries(projected).filter(([,value])=>value!==null&&value!==undefined));
   }):[];
   return {
     source:'rusty',cap:'RUSTY',cut:snapshot.cut,time:snapshot.time,
     ...(snapshot.cs_v===1?{cs_v:1}:{}),
+    ...(snapshot.pb_v===1?{pb_v:1}:{}),
     bull:visible(snapshot.bull,'bull'),bear:visible(snapshot.bear,'bear'),
   };
 }

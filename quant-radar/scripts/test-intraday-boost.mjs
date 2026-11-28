@@ -188,7 +188,46 @@ assert(!ibClient.includes('32d causal daily-move denominator'));
 assert(!ibClient.includes('9:20 → LTP'));
 assert(!ibClient.includes('detailStock'));
 assert(ibClient.includes('className="tv-link"'));
+assert(ibClient.includes('Pullback ≥ 45% (All)'));
+assert(ibClient.includes('PB ★ ≥ 55%'));
+assert(ibClient.includes('pb-pill'));
 assert(!ibClient.includes('router.refresh'));
 assert(nav.includes('/intraday-boost'));
 
-console.log('PASS: R.Fac causal computation, Clear-Sky 3D/5D (5D included in 3D+, gap-up safe, cs_v=1 guard, MARUTI/INDUSINDBK/POLICYBZR), Bull/Bear separation, R.Fac Sector Scope math, and Intraday Boost polling reuse verified.');
+// 5. Verify causal Pullback AI projection in utils/rustyHistory.ts (zero lookahead + pb_v=1 native guard + real Nov 27 archive)
+const histExports = {};
+vm.runInNewContext(
+  ts.transpileModule(fs.readFileSync('utils/rustyHistory.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText,
+  { exports: histExports, Map, Set, Math, Object, Array, Number, String, JSON, Buffer, Date, Promise },
+);
+const pbArchive = JSON.parse(fs.readFileSync('data/rusty-pullback-v54.json', 'utf8'));
+const pbNov27 = pbArchive.dates['2026-11-27'];
+assert(pbNov27 && pbNov27.bull.DATAPATTNS && pbNov27.bull.DATAPATTNS[0] === '10:00', 'Nov 27 DATAPATTNS must trigger at 10:00 cut');
+assert(pbNov27.bull.HAL && pbNov27.bull.MAZDOCK && pbNov27.bull.SOLARINDS, 'Nov 27 HAL/MAZDOCK/SOLARINDS must be present');
+
+const preCut = histExports.projectRustySnapshot({ cut: '09:55', bull: [{ s: 'DATAPATTNS' }, { s: 'MAZDOCK' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(preCut.bull[0].pb_t, undefined, 'Zero lookahead: DATAPATTNS must NOT have pb_t at 09:55 cut');
+assert.equal(preCut.bull[1].pb_t, undefined, 'Zero lookahead: MAZDOCK must NOT have pb_t at 09:55 cut');
+
+const atCut = histExports.projectRustySnapshot({ cut: '10:00', bull: [{ s: 'DATAPATTNS' }, { s: 'MAZDOCK' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(atCut.bull[0].pb_t, 1, 'DATAPATTNS must show PB Early (tier 1) at 10:00 cut');
+assert.equal(atCut.bull[0].pb_cut, '10:00');
+assert.equal(atCut.bull[1].pb_t, 3, 'MAZDOCK must show PB Ready (tier 3) at 10:00 cut');
+
+const nativeGuard = histExports.projectRustySnapshot({ cut: '10:00', pb_v: 1, bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(nativeGuard.pb_v, 1);
+assert.equal(nativeGuard.bull[0].pb_t, undefined, 'pb_v=1 native VM2 snapshots must not be overwritten by historical archive');
+
+const pbBoard = buildRfacSectorScope({
+  cut: '10:00',
+  bull: [{ s: 'MAZDOCK', rfac: 1.87, rfac_c: 1.87, rfac_s: 'BULL', mv: 4.08, pb_s: 56, pb_t: 3, pb_cut: '10:00', pb_dir: 'BULL' }],
+  bear: [],
+}, { ENERGY: ['MAZDOCK'] });
+assert.equal(pbBoard.bulls[0].pbTier, 3);
+assert.equal(pbBoard.bulls[0].pbScore, 56);
+assert.equal(pbBoard.bulls[0].pbCut, '10:00');
+assert.equal(pbBoard.bulls[0].pbDir, 'BULL');
+
+console.log('PASS: R.Fac causal computation, Clear-Sky 3D/5D, Pullback AI v5.4 causal projection (zero lookahead, pb_v=1 guard, Nov 27 DATAPATTNS/HAL/MAZDOCK/SOLARINDS), Sector Scope math, and Intraday Boost polling reuse verified.');
