@@ -30,6 +30,7 @@ export type RfacStockRow = {
 
 export type RfacSectorRow = {
   sec: string;
+  sectorScore: number | null;
   netRfac: number | null;
   avgRfac: number | null;
   bullRfac: number | null;
@@ -177,8 +178,21 @@ export function buildRfacSectorScope(
       );
 
       const valid = validStocks.length;
+      const top5Scored = stocks
+        .filter((r) => r.rfac !== null && r.move !== null)
+        .sort(
+          (a, b) =>
+            (b.rfac! - a.rfac!) ||
+            Math.abs(b.move!) - Math.abs(a.move!) ||
+            a.symbol.localeCompare(b.symbol),
+        )
+        .slice(0, 5);
+      const sectorScore = top5Scored.length
+        ? top5Scored.reduce((sum, r) => sum + r.move! * r.rfac!, 0) / 10
+        : null;
       return {
         sec,
+        sectorScore,
         netRfac: rfacMean(validStocks.map((r) => r.signedRfac!)),
         avgRfac: rfacMean(validStocks.map((r) => r.rfac!)),
         bullRfac: rfacMean(bullStocks.map((r) => r.rfac!)),
@@ -196,15 +210,13 @@ export function buildRfacSectorScope(
         stocks,
       };
     })
-    .sort((a, b) =>
-      a.netRfac === null
-        ? b.netRfac === null
-          ? a.sec.localeCompare(b.sec)
-          : 1
-        : b.netRfac === null
-          ? -1
-          : b.netRfac - a.netRfac || b.valid - a.valid || a.sec.localeCompare(b.sec),
-    );
+    .sort((a, b) => {
+      const av = a.sectorScore ?? a.netRfac;
+      const bv = b.sectorScore ?? b.netRfac;
+      if (av === null) return bv === null ? a.sec.localeCompare(b.sec) : 1;
+      if (bv === null) return -1;
+      return bv - av || b.valid - a.valid || a.sec.localeCompare(b.sec);
+    });
 
   const all = [...rows.values()];
   const bulls = all

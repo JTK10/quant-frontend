@@ -24,7 +24,7 @@ let seq = 0, calls = 0, fail = false;
 const element = (id) => {
   if (!elements.has(id)) {
     elements.set(id, {
-      value: id === 'sectorSort' ? 'net' : id === 'side' ? 'ALL' : '',
+      value: id === 'sectorSort' ? 'score' : id === 'side' ? 'ALL' : '',
       checked: false,
       innerHTML: '',
       textContent: '',
@@ -81,8 +81,8 @@ assert.equal(run('visible[1].stale'), 1, 'B pulled back >=0.5 R.Fac from peak >=
 assert.equal(run('visible[0].pdh_pdl_broken'), 'YES');
 assert(element('stocks').innerHTML.includes('A'));
 assert(element('stocks').innerHTML.includes('STALE'));
-// Net R.Fac for TEST: (+2.4 + -1.6) / 2 = +0.40
-assert(element('towerChart').innerHTML.includes('+0.40'));
+// Top-5 Daily Sector Score for TEST: (2.1 * 2.4 + -1.8 * 1.6) / 10 = (5.04 - 2.88) / 10 = +0.216 -> +0.22
+assert(element('towerChart').innerHTML.includes('+0.22'));
 assert.equal(element('towerStamp').textContent, '2026-10-23 · 10:00 IST');
 
 // Unavailable sector renders cleanly without NaN
@@ -121,4 +121,4 @@ assert(!read('workspace/route.ts').includes('.reduce('));
 assert(read('workspace/route.ts').includes('htmlCache.size>4'));
 assert(read('workspace/route.ts').includes('filter(d=>d<date)'));
 assert(read('workspace/route.ts').includes('requireApiSession'));
-console.log('PASS: R.Fac Sector Scope renders towers (+0.40 Net R.Fac), sorts by R.Fac, detects STALE, preserves stale retention, bounded cache, hidden/history/focus guards.');
+console.log('PASS: Daily Sector Score renders towers (+0.22 Top-5 score), sorts by R.Fac, detects STALE, preserves stale retention, bounded cache, hidden/history/focus guards.');

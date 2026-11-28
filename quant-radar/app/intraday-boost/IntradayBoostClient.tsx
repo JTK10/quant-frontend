@@ -123,7 +123,7 @@ export default function IntradayBoostClient({
         .filter((s) => s.available > 0)
         .sort(
           (a, b) =>
-            Math.abs(b.netRfac ?? 0) - Math.abs(a.netRfac ?? 0) ||
+            Math.abs(b.sectorScore ?? b.netRfac ?? 0) - Math.abs(a.sectorScore ?? a.netRfac ?? 0) ||
             (b.avgRfac ?? 0) - (a.avgRfac ?? 0) ||
             a.sec.localeCompare(b.sec),
         ),
@@ -519,7 +519,7 @@ export default function IntradayBoostClient({
                   )}
                 </div>
                 {sectors.map((s) => {
-                  const net = s.netRfac ?? 0;
+                  const score = s.sectorScore ?? s.netRfac ?? 0;
                   const isActive = selectedSector === s.sec;
                   return (
                     <button
@@ -527,11 +527,11 @@ export default function IntradayBoostClient({
                       className={`ib-sector-card ${isActive ? "selected" : ""}`}
                       key={s.sec}
                       onClick={() => setSelectedSector((cur) => (cur === s.sec ? "" : s.sec))}
-                      title={`${s.sec}: Net R.Fac ${fmt(s.netRfac, true)} · Avg R.Fac ${fmt(s.avgRfac)} · ${s.bull} Bull / ${s.bear} Bear · ${s.boosted} boosted (≥1.5). Click to filter Bulls & Bears below.`}
+                      title={`${s.sec}: Daily Sector Score ${fmt(s.sectorScore, true)} (Top-5 Σ(% × R.Fac) ÷ 10) · Net R.Fac ${fmt(s.netRfac, true)} · Avg R.Fac ${fmt(s.avgRfac)} · ${s.bull} Bull / ${s.bear} Bear · ${s.boosted} boosted (≥1.5). Click to filter Bulls & Bears below.`}
                     >
                       <div className="ib-sec-top">
                         <b>{s.sec}</b>
-                        <span className={net >= 0 ? "positive" : "negative"}>{fmt(s.netRfac, true)}</span>
+                        <span className={score >= 0 ? "positive" : "negative"}>{fmt(s.sectorScore ?? s.netRfac, true)}</span>
                       </div>
                       <div className="ib-sec-line">
                         <span>Avg {fmt(s.avgRfac)}</span>
@@ -586,8 +586,8 @@ export default function IntradayBoostClient({
           {showSectorDetails ? (
             <>
               <p className="ib-explain">
-                <b>{currentCut} IST</b> · Sector Scope ranks each sector using signed R.Fac: <b>+R.Fac</b> for Bulls and <b>−R.Fac</b> for Bears.
-                <b> Net R.Fac</b> = average signed R.Fac across active sector members. Click any sector row to filter Bulls &amp; Bears.
+                <b>{currentCut} IST</b> · <b>Daily Sector Score</b> takes each sector&apos;s top 5 stocks by R.Fac and computes{" "}
+                <b>Σ(% Change × R.Fac) ÷ 10</b> (positive = Bull leadership, negative = Bear leadership). Click any sector row to filter Bulls &amp; Bears.
               </p>
               {sectors.map((s) => (
                 <div
@@ -600,10 +600,12 @@ export default function IntradayBoostClient({
                 >
                   <div className="ib-sec-detail-top">
                     <b>{s.sec}</b>
-                    <span className={(s.netRfac ?? 0) >= 0 ? "positive" : "negative"}>Net {fmt(s.netRfac, true)}</span>
+                    <span className={(s.sectorScore ?? s.netRfac ?? 0) >= 0 ? "positive" : "negative"}>
+                      Score {fmt(s.sectorScore ?? s.netRfac, true)}
+                    </span>
                   </div>
                   <p>
-                    Avg R.Fac {fmt(s.avgRfac)} · Bull avg {fmt(s.bullRfac)} ({s.bull}) · Bear avg {fmt(s.bearRfac)} ({s.bear})
+                    Net R.Fac {fmt(s.netRfac, true)} · Avg R.Fac {fmt(s.avgRfac)} · Bull avg {fmt(s.bullRfac)} ({s.bull}) · Bear avg {fmt(s.bearRfac)} ({s.bear})
                     <br />
                     Boosted ≥ 1.5: {s.boosted} ({s.boostedBull}B / {s.boostedBear}S) · Stale: {s.staleCount} · Coverage {s.valid}/{s.total}
                   </p>

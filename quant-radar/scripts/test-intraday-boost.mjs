@@ -125,10 +125,42 @@ assert.equal(board.bulls[0].symbol, 'A');
 assert.equal(board.bulls[1].stale, true);
 assert.equal(board.sectors[0].sec, 'BULLSEC');
 assert.equal(board.sectors[0].netRfac, 2.4); // (3.0 + 1.8)/2
+assert.equal(Number(board.sectors[0].sectorScore.toFixed(2)), 1.04); // (3.0*3.0 + 0.8*1.8)/10 = 1.044
 assert.equal(board.sectors.at(-1).sec, 'BEARSEC');
 assert.equal(board.sectors.at(-1).netRfac, -2.0);
+assert.equal(Number(board.sectors.at(-1).sectorScore.toFixed(2)), -0.5); // (-2.5*2.0)/10 = -0.50
 const mixed = board.sectors.find((s) => s.sec === 'MIXED');
 assert.equal(Number(mixed.netRfac.toFixed(2)), -0.1); // (+1.8 - 2.0)/2 = -0.1
+assert.equal(Number(mixed.sectorScore.toFixed(2)), -0.36); // (0.8*1.8 + -2.5*2.0)/10 = -0.356
+
+// Exact TradeFinder Fri 27 Nov Daily Sector Score verification (top 5 by R.Fac, fixed divisor 10)
+const tfBoard = buildRfacSectorScope(
+  {
+    cut: '15:30',
+    bull: [
+      { s: 'SOLARINDS', rfac: 3.59, rfac_c: 3.59, rfac_s: 'BULL', mv: 6.74 },
+      { s: 'BDL', rfac: 2.54, rfac_c: 2.54, rfac_s: 'BULL', mv: 4.36 },
+      { s: 'MAZDOCK', rfac: 2.53, rfac_c: 2.53, rfac_s: 'BULL', mv: 4.04 },
+      { s: 'OIL', rfac: 1.11, rfac_c: 1.11, rfac_s: 'BULL', mv: 1.40 }, // 6th -> must be excluded from top 5
+    ],
+    bear: [
+      { s: 'ADANIENSOL', rfac: 2.54, rfac_c: 2.54, rfac_s: 'BEAR', mv: -3.29 },
+      { s: 'GMRAIRPORT', rfac: 2.22, rfac_c: 2.22, rfac_s: 'BEAR', mv: -2.18 },
+      { s: 'ADANIPOWER', rfac: 2.13, rfac_c: 2.13, rfac_s: 'BEAR', mv: -1.38 }, // 6th -> excluded
+      { s: 'ULTRACEMCO', rfac: 2.04, rfac_c: 2.04, rfac_s: 'BEAR', mv: -1.63 },
+      { s: 'SHREECEM', rfac: 1.74, rfac_c: 1.74, rfac_s: 'BEAR', mv: -0.18 },
+      { s: 'AMBUJACEM', rfac: 1.52, rfac_c: 1.52, rfac_s: 'BEAR', mv: -1.42 },
+    ],
+  },
+  {
+    ENERGY: ['SOLARINDS', 'ADANIENSOL', 'BDL', 'MAZDOCK', 'GMRAIRPORT', 'ADANIPOWER', 'OIL'],
+    CEMENT: ['ULTRACEMCO', 'SHREECEM', 'AMBUJACEM'],
+  },
+);
+assert.equal(tfBoard.sectors[0].sec, 'ENERGY');
+assert.equal(Number(tfBoard.sectors[0].sectorScore.toFixed(2)), 3.23);
+assert.equal(tfBoard.sectors[1].sec, 'CEMENT');
+assert.equal(Number(tfBoard.sectors[1].sectorScore.toFixed(2)), -0.58);
 
 // Verify 3D filter strictly includes 5D stocks (clearBull >= 3) AND catches GAPUP via board.all!
 const clearBull3Plus = Array.from(board.all).filter((r) => r.clearBull >= 3).map((r) => r.symbol).sort();
