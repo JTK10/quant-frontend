@@ -197,7 +197,7 @@ export function KairosH29Replay({ date }: { date: string }) {
   const rows = h29Dates[date];
   const hasDate = Array.isArray(rows);
   const optPick = hasDate
-    ? rows.find((r) => r.dte !== null && r.dte >= 5 && r.opt_ltp !== null && r.opt_ltp >= 10 && r.lots >= 1 && r.opt_pnl !== null)
+    ? rows.find((r) => r.dte !== null && r.dte >= 5 && r.opt_ltp !== null && r.opt_ltp >= 2 && r.lots >= 1 && r.opt_pnl !== null)
     : undefined;
   const pick = optPick ?? (hasDate ? rows[0] : undefined);
   const isBlind = date >= "2026-10-19";
