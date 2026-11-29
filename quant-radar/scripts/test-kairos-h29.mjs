@@ -34,4 +34,15 @@ assert.ok(h29Page.includes("sources=h29_signals&lastN=1"), "H29 Signals must pus
 const navSrc = fs.readFileSync(path.join(root, "components", "NavSidebar.tsx"), "utf8");
 assert.ok(navSrc.includes('href: "/h29-signals"'), "NavSidebar must include /h29-signals link");
 
-console.log("PASS: test-kairos-h29.mjs (archive, Nov 16 ITC #1 PICK, Nov 23 NO TRADE, 60s live-only polling, nav link)");
+// 6. Verify authenticated /api/h29-control route & UI buttons
+const ctrlRoute = fs.readFileSync(path.join(root, "app", "api", "h29-control", "route.ts"), "utf8");
+assert.ok(ctrlRoute.includes("requireApiSession"), "h29-control must require session auth");
+for (const act of ["MANUAL_TRADE", "TAKE_PROFIT", "CLOSE_ALL", "KILL_BOT", "RESUME_BOT"]) {
+  assert.ok(ctrlRoute.includes(act), `h29-control must allow ${act}`);
+}
+const sigClient = fs.readFileSync(path.join(root, "app", "h29-signals", "H29SignalsClient.tsx"), "utf8");
+assert.ok(sigClient.includes("Manual Trade") && sigClient.includes("/api/h29-control"), "H29SignalsClient must expose Manual Trade button");
+const kClient = fs.readFileSync(path.join(root, "app", "kairos", "KairosClient.tsx"), "utf8");
+assert.ok(kClient.includes("Take Profit") && kClient.includes("Close All Positions") && kClient.includes("Kill Bot"), "KairosClient must expose Take Profit, Close All Positions, and Kill Bot buttons");
+
+console.log("PASS: test-kairos-h29.mjs (archive, Nov 16 ITC #1 PICK, Nov 23 NO TRADE, 60s live-only polling, nav link, manual/kill controls)");

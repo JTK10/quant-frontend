@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import styles from "./h29-signals.module.css";
 
@@ -64,6 +65,32 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
 
   const [filter, setFilter] = useState<"ALL" | "PICK1" | "BULL" | "BEAR">("ALL");
   const [query, setQuery] = useState("");
+  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  async function triggerManualTrade(sym: string, side: string) {
+    const key = `${sym}|${side}`;
+    if (busyKey) return;
+    if (!window.confirm(`Execute Kairos H29 manual paper trade on ${sym} (${side})? It will be managed live by Kairos H29.`)) {
+      return;
+    }
+    setBusyKey(key);
+    setNotice(null);
+    try {
+      const res = await fetch("/api/h29-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "MANUAL_TRADE", symbol: sym, side }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      setNotice({ kind: "ok", text: `Manual trade queued for ${sym} ${side} (${j.time_ist || "IST"}). Kairos H29 executes within ~15s.` });
+    } catch (err) {
+      setNotice({ kind: "err", text: err instanceof Error ? err.message : "Failed to queue manual trade" });
+    } finally {
+      setBusyKey(null);
+    }
+  }
 
   const filtered = useMemo(() => {
     const q = query.trim().toUpperCase();
@@ -84,6 +111,14 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
   return (
     <div className={styles.content}>
       {active.error && <div className={styles.alert} role="alert">{active.error}</div>}
+      {notice && (
+        <div className={notice.kind === "ok" ? styles.noticeOk : styles.alert} role="status">
+          <span>{notice.text}</span>
+          {notice.kind === "ok" && (
+            <Link href={`/kairos?engine=kairos_h29&date=${dateStr}`} className={styles.noticeLink}>View Live in Kairos H29 →</Link>
+          )}
+        </div>
+      )}
 
       <div className={styles.ruleStrip}>
         <span>Compulsory PDH/PDL + Clear-3D</span>
@@ -157,12 +192,13 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
               <th>5M SPOT%</th>
               <th>STATE / EXIT</th>
               <th>OPT P&L</th>
+              <th>ACTION</th>
             </tr>
           </thead>
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={20} className={styles.empty}>
+                <td colSpan={21} className={styles.empty}>
                   {hasArchiveDay
                     ? `NO TRADE (${dateStr}) — 0 stocks passed all Kairos H29 v2 breakout-acceptance + R.Fac ≥ 1.15 gates.`
                     : `No H29 Signals archive recorded for ${dateStr} (historical archive covers 2026-09-01 to 2026-11-27; live feed begins 2026-11-30).`}
@@ -203,6 +239,20 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
                   <td><span className={styles.statePill}>{r.runner_rs} {r.runner_ex}</span></td>
                   <td className={r.opt_pnl !== null && r.opt_pnl !== undefined ? (r.opt_pnl >= 0 ? styles.pos : styles.neg) : styles.muted}>
                     <strong>{fmtRs(r.opt_pnl)}</strong>
+                  </td>
+                  <td>
+                    {isReplay ? (
+                      <span className={styles.muted}>Archive</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.tradeBtn}
+                        disabled={busyKey !== null}
+                        onClick={() => triggerManualTrade(r.sym, r.side)}
+                      >
+                        {busyKey === `${r.sym}|${r.side}` ? "Sending..." : "Manual Trade"}
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))

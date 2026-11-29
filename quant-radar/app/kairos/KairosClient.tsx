@@ -26,9 +26,41 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
     setFeed(activeFeed);
   }
   const [now, setNow] = useState(asOf);
+  const [ctrlBusy, setCtrlBusy] = useState<string | null>(null);
+  const [ctrlMsg, setCtrlMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
   const { open, closed, realized, unrealized, health, skips } = useMemo(() => kairosSummary(activeFeed.events, engine), [activeFeed.events, engine]);
   const h29 = engine === "kairos_h29";
+  const h29Killed = Boolean(health?.killed);
+
+  async function sendH29Control(action: "TAKE_PROFIT" | "CLOSE_ALL" | "KILL_BOT" | "RESUME_BOT", signalId?: string) {
+    if (ctrlBusy) return;
+    const prompts: Record<string, string> = {
+      TAKE_PROFIT: signalId
+        ? "Take Profit and exit this open Kairos H29 position at live Bid now?"
+        : "Take Profit and exit all open Kairos H29 positions at live Bid now?",
+      CLOSE_ALL: "Close ALL open Kairos H29 positions immediately at live Bid?",
+      KILL_BOT: "KILL Kairos H29 bot for today and immediately exit ALL open positions?",
+      RESUME_BOT: "Resume Kairos H29 bot so new auto/manual trades are allowed again?",
+    };
+    if (!window.confirm(prompts[action])) return;
+    setCtrlBusy(action);
+    setCtrlMsg(null);
+    try {
+      const res = await fetch("/api/h29-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, signal_id: signalId }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      setCtrlMsg({ kind: "ok", text: `${action.replaceAll("_", " ")} sent (${j.time_ist || "IST"}). VM2 executes within ~15s.` });
+    } catch (err) {
+      setCtrlMsg({ kind: "err", text: err instanceof Error ? err.message : "Control command failed" });
+    } finally {
+      setCtrlBusy(null);
+    }
+  }
   const aurum = engine === "kairos10";
   const osprey = engine === "kairos29";
   const cr = engine === "kairos_cr";
@@ -79,13 +111,51 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
         </> : <div className={styles.standby}><div className={styles.standbyIcon}><Crosshair size={29} strokeWidth={1.2}/></div><h2>No position this session</h2><p>{h29 ? "Waiting for a Kairos H29 v2 accepted breakout pullback (09:40–11:00 IST, Bars>PD ≥ 1, PB vs PD ≥ −0.20%, R.Fac ≥ 1.15 Top-20, Prime DTE ≥ 5)." : cr ? "Waiting for ★T1 or ★T2 Clean-Runner breakout signals (09:20–10:35 IST) with liquid ATM options (DTE ≥ 2, spread ≤ 5%)." : osprey ? "Waiting for an Osprey confirmation, a completed next cash candle, and sufficient option quote depth." : aurum ? "Waiting for an Aurum pullback confirmation, qualifying AI score and executable option depth. Entry window 09:45–11:00 IST." : ninth ? "Waiting for a fresh Irbis candidate, measured option quotes and an exact T+5 capture. Paper simulation only." : rusty ? "Waiting for a fresh Rusty confirmed-entry label with a completed cash candle and executable option depth." : v2 ? "Waiting for a fresh, confirmed Pallas signal that meets the AI selection and execution checks." : "Entries appear here when the Kairos engine publishes a trade."}</p><span>No qualifying signal means no trade.</span></div>}
       </section>
       {h29 && <section className={`${styles.panel} ${styles.aiPanel}`} aria-label="Kairos H29 execution policy">
-        <div className={styles.panelHeading}><span><BrainCircuit size={16}/>Kairos H29 v2</span><span className={styles.aiBadge}>1 TRADE/DAY · ZERO-ML</span></div>
+        <div className={styles.panelHeading}><span><BrainCircuit size={16}/>Kairos H29 v2</span><span className={styles.aiBadge}>{h29Killed ? "KILLED" : "1 AUTO + MANUAL"}</span></div>
         <dl className={styles.tradeDetails}>
-          <Detail label="DAILY SLOT">{slotsUsed} / 1</Detail>
+          <Detail label="OPEN / TOTAL">{open.length} open / {slotsUsed} total</Detail>
           <Detail label="EXPIRY / DTE">{health?.expiry ? `${text(health.expiry)} (${text(health.dte)}d)` : "—"}</Detail>
-          <Detail label="PASSING STOCKS"><Link href={`/h29-signals?date=${dateStr}`} style={{ color: "#34d399", textDecoration: "underline" }}>{text(health?.passing_count ?? 0)} · Watch All →</Link></Detail>
+          <Detail label="PASSING STOCKS"><Link href={`/h29-signals?date=${dateStr}`} style={{ color: "#34d399", textDecoration: "underline" }}>{text(health?.passing_count ?? 0)} · Watch / Manual Trade →</Link></Detail>
           <Detail label="LAST 5M CUT">{text(health?.last_cut || "Pre-market")}</Detail>
         </dl>
+        <div className={styles.h29Controls} role="group" aria-label="Kairos H29 live controls">
+          <button
+            type="button"
+            className={`${styles.ctrlBtn} ${styles.ctrlTp}`}
+            disabled={ctrlBusy !== null || open.length === 0}
+            onClick={() => sendH29Control("TAKE_PROFIT")}
+          >
+            {ctrlBusy === "TAKE_PROFIT" ? "Sending..." : "Take Profit"}
+          </button>
+          <button
+            type="button"
+            className={`${styles.ctrlBtn} ${styles.ctrlClose}`}
+            disabled={ctrlBusy !== null || open.length === 0}
+            onClick={() => sendH29Control("CLOSE_ALL")}
+          >
+            {ctrlBusy === "CLOSE_ALL" ? "Sending..." : "Close All Positions"}
+          </button>
+          {h29Killed ? (
+            <button
+              type="button"
+              className={`${styles.ctrlBtn} ${styles.ctrlTp}`}
+              disabled={ctrlBusy !== null}
+              onClick={() => sendH29Control("RESUME_BOT")}
+            >
+              {ctrlBusy === "RESUME_BOT" ? "Sending..." : "Resume Bot"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className={`${styles.ctrlBtn} ${styles.ctrlKill}`}
+              disabled={ctrlBusy !== null}
+              onClick={() => sendH29Control("KILL_BOT")}
+            >
+              {ctrlBusy === "KILL_BOT" ? "Killing..." : "Kill Bot"}
+            </button>
+          )}
+        </div>
+        {ctrlMsg && <p className={ctrlMsg.kind === "ok" ? styles.ctrlOk : styles.ctrlErr} role="status">{ctrlMsg.text}</p>}
         <div className={styles.rules}>
           <span><ShieldCheck size={13}/>Compulsory PDH/PDL + Clear-3D · Bars&gt;PD ≥ 1 · PB vs PD ≥ −0.20%</span>
           <span><Crosshair size={13}/>R.Fac ≥ 1.15 (Top-20) · Clean ST(10,1) · Macro + Asymmetric VIX · 09:40–11:00</span>
@@ -147,7 +217,7 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
         <div className={styles.rules}><span><ShieldCheck size={13}/>Whole lots · ₹30,000 budget</span><span><Crosshair size={13}/>Initial stop −15% · step trailing</span><span><Clock3 size={13}/>1 entry / day · time exit 11:30 IST</span></div><p className={styles.aiNote}>AI score is a model ranking, not a win probability.</p>
       </section>}
     </div>
-    {open.length > 0 && <section className={styles.ledger}><div className={styles.sectionHeading}><h2>Open positions <span>{open.length}</span></h2><span>QUOTED BID / ASK</span></div><div className={styles.tableWrap}><table className={styles.table}><thead><tr>{columns.map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{open.map(p=>{const e=p.entry!, m=p.mtm ?? e;return <tr key={p.sid}><td title={text(e.entry_at)}>{time(e.time)}</td><td className={styles.contract}>{text(e.name)}<small>{text(e.side)} · {text(e.expiry)}</small></td>{v2 && <td className={styles.scoreCell}>{selectionValue(e)}</td>}<td>{fmt(e.entry)}</td><td title={text(p.mtm?.quote_at)}>{fmt(p.mtm?.entry)}</td>{netEngine ? <><td>{fmt(e.quantity,0)} / {fmt(e.lots,0)}</td><td>{text(m.cr_state ?? "OPEN")}<small>Peak +{fmt(m.peak_gain_pct,1)}%</small></td><td>{h29 ? text(m.stop_premium) : fmt(m.stop_premium)}<small>{fmt(m.stop_pct, h29 ? 2 : 0)}%</small></td><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td></> : v2 ? <><td>{fmt(e.quantity,0)} / {fmt(e.lots,0)}</td><td>₹{fmt(e.capital_used,0)}</td><td>{fmt(m.stop_premium)}<small>{fmt(m.stop_pct,0)}%</small></td><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td></> : <><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td><td>{fmt(e.u_target)}</td><td>{fmt(e.u_stop)}</td><td>{fmt(e.lot,0)}</td></>}</tr>;})}</tbody></table></div></section>}
+    {open.length > 0 && <section className={styles.ledger}><div className={styles.sectionHeading}><h2>Open positions <span>{open.length}</span></h2><span>QUOTED BID / ASK</span></div><div className={styles.tableWrap}><table className={styles.table}><thead><tr>{columns.map(h=><th key={h}>{h}</th>)}{h29 && <th>ACTION</th>}</tr></thead><tbody>{open.map(p=>{const e=p.entry!, m=p.mtm ?? e;return <tr key={p.sid}><td title={text(e.entry_at)}>{time(e.time)}</td><td className={styles.contract}>{text(e.name)}<small>{text(e.side)} · {text(e.expiry)}{e.origin === "manual" ? " · MANUAL" : ""}</small></td>{v2 && <td className={styles.scoreCell}>{selectionValue(e)}</td>}<td>{fmt(e.entry)}</td><td title={text(p.mtm?.quote_at)}>{fmt(p.mtm?.entry)}</td>{netEngine ? <><td>{fmt(e.quantity,0)} / {fmt(e.lots,0)}</td><td>{text(m.cr_state ?? "OPEN")}<small>Peak +{fmt(m.peak_gain_pct,1)}%</small></td><td>{h29 ? text(m.stop_premium) : fmt(m.stop_premium)}<small>{fmt(m.stop_pct, h29 ? 2 : 0)}%</small></td><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td></> : v2 ? <><td>{fmt(e.quantity,0)} / {fmt(e.lots,0)}</td><td>₹{fmt(e.capital_used,0)}</td><td>{fmt(m.stop_premium)}<small>{fmt(m.stop_pct,0)}%</small></td><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td></> : <><td className={tone(p.mtm?.pnl)}>{p.mtm ? money(p.mtm.pnl) : "—"}</td><td>{fmt(e.u_target)}</td><td>{fmt(e.u_stop)}</td><td>{fmt(e.lot,0)}</td></>}{h29 && <td><button type="button" className={`${styles.ctrlBtn} ${styles.ctrlTp}`} disabled={ctrlBusy !== null} onClick={() => sendH29Control("TAKE_PROFIT", String(e.signal_id ?? ""))}>Take Profit</button></td>}</tr>;})}</tbody></table></div></section>}
     <section className={styles.ledger}><div className={styles.sectionHeading}><h2>Execution history <span>{closed.length}</span></h2><span>{dateStr} · IST</span></div><div className={styles.tableWrap}><table className={styles.table}><thead><tr>{(netEngine ? ["ENTRY → EXIT","OPTION CONTRACT",h29 ? "R.FAC / RANK" : "TIER / SCORE","BUY / ASK","SELL / BID","CHARGES","EXIT REASON","NET P&L"] : v2 ? ["ENTRY → EXIT","OPTION CONTRACT",rusty ? "RUSTY OI" : "AI SCORE","BUY / ASK","SELL / BID","QTY / LOTS","EXIT REASON","PAPER P&L"] : ["EXIT","OPTION CONTRACT","BUY / ASK","SELL / BID","EXIT REASON","QTY","PAPER P&L"]).map(h=><th key={h}>{h}</th>)}</tr></thead><tbody>{!closed.length && <tr><td colSpan={v2 ? 8 : 7} className={styles.emptyLedger}>No completed trades this session.</td></tr>}{closed.map(p=>{const e=p.exit!;return <tr key={p.sid}><td title={text(e.exit_at)}>{v2 ? `${time(p.entry?.time)} → ` : ""}{time(e.time)}</td><td className={styles.contract}>{text(e.name)}</td>{v2 && <td className={styles.scoreCell}><span>{selectionValue({...e,ai_score:e.ai_score ?? p.entry?.ai_score,cr_tier:e.cr_tier ?? p.entry?.cr_tier,cr_score:e.cr_score ?? p.entry?.cr_score,rfac:e.rfac ?? p.entry?.rfac,rfac_rank:e.rfac_rank ?? p.entry?.rfac_rank})}</span></td>}<td>{fmt(e.entry_fill)}</td><td>{fmt(e.entry)}</td>{netEngine ? <td>₹{fmt(e.charges,0)}</td> : v2 ? <td>{fmt(e.quantity,0)} / {fmt(e.lots,0)}</td> : null}<td><span className={styles.reason}>{text(e.reason).replaceAll("_"," ")}</span></td>{!v2 && <td>{fmt(e.lot,0)}</td>}<td className={tone(e.pnl)}>{money(e.pnl)}</td></tr>;})}</tbody></table></div></section>
     {v2 && skips.length>0 && <details className={styles.skips}><summary>Skipped entries <span>{skips.length}</span></summary><ul>{skips.map((s,i)=><li key={String(s.Doc_ID ?? i)}><b>{time(s.time)}</b> · {text(s.name)} · {text(s.reason)}</li>)}</ul></details>}
     <footer className={styles.footer}><ShieldCheck size={12}/><span>{netEngine ? "Live Ask/Bid fills · net P&L after NSE charges · paper simulation" : `Quoted fills · gross P&L before charges${v2 ? " · paper simulation" : ""}`}</span><span>ALL TIMES IST</span></footer>
