@@ -1,5 +1,7 @@
+import Link from "next/link";
 import replay from "./kairos29-replay.json";
 import crReplay from "./kairos-cr-replay.json";
+import h29Replay from "@/data/kairos-h29-replay.json";
 import styles from "./kairos.module.css";
 
 type ReplayPick = {
@@ -177,6 +179,99 @@ export function KairosCrReplay({ date }: { date: string }) {
         </div>
       </section>
       <p className={styles.aiNote}>Archived 50-session option-LTP replay using exact NSE lot sizes, 1% round-trip smart-limit slippage, and Indian NSE options statutory charges. Live forward-running begins 2026-11-23 using real-time Ask/Bid quotes on Ocelot 5-minute cuts.</p>
+    </div>
+  );
+}
+
+type H29ReplayRow = {
+  ord: number; picked: number; cut: string; sym: string; side: string; sector: string; pb_num: number;
+  rfac: number; rfac_rank: number; bars_past_pd: number; bars_past_3d: number; pb_vs_pd_pct: number;
+  er: number; body: number; n50_rac: number; sec_score: number;
+  dte: number | null; strike: number | null; opt_ltp: number | null; lots: number; cap: number | null;
+  mfe_pct: number; mae_pct: number; runner_ret: number; runner_rs: string; runner_ex: string; opt_pnl: number | null;
+};
+
+const h29Dates = ((h29Replay as unknown as { dates?: Record<string, H29ReplayRow[]> }).dates ?? {});
+
+export function KairosH29Replay({ date }: { date: string }) {
+  const rows = h29Dates[date];
+  const hasDate = Array.isArray(rows);
+  const optPick = hasDate
+    ? rows.find((r) => r.dte !== null && r.dte >= 5 && r.opt_ltp !== null && r.opt_ltp >= 10 && r.lots >= 1 && r.opt_pnl !== null)
+    : undefined;
+  const pick = optPick ?? (hasDate ? rows[0] : undefined);
+  const isBlind = date >= "2026-10-19";
+  return (
+    <div className={styles.content}>
+      <section className={styles.metrics} aria-label="Kairos H29 replay summary">
+        <div className={`${styles.metric} ${styles.totalMetric}`}>
+          <div className={styles.metricLabel}>SESSION RESULT <span>REPLAY</span></div>
+          <div className={`${styles.metricValue} ${pick ? tone(pick.opt_pnl ?? pick.runner_ret) : styles.neutral}`}>
+            {pick ? (pick.opt_pnl !== null ? fmtMoney(pick.opt_pnl) : `${pick.runner_ret >= 0 ? "+" : ""}${pick.runner_ret.toFixed(2)}%`) : "NO TRADE"}
+          </div>
+          <div className={styles.metricNote}>
+            {pick ? `${pick.sym} ${pick.side} · ${pick.cut} IST (${rows?.length ?? 0} passing)` : hasDate ? "0 stocks passed H29 v2 gates" : "Outside Sep 1–Nov 27 archive"}
+          </div>
+        </div>
+        <div className={styles.metric}>
+          <div className={styles.metricLabel}>BLIND OPTIONS (DTE≥5)</div>
+          <div className={`${styles.metricValue} ${styles.positive}`}>+₹55,698</div>
+          <div className={styles.metricNote}>12t · 83.3% win · PF 9.94 · MaxDD −₹3,393</div>
+        </div>
+        <div className={styles.metric}>
+          <div className={styles.metricLabel}>BLIND 5M SPOT (OCT19–NOV27)</div>
+          <div className={`${styles.metricValue} ${styles.positive}`}>+18.00%</div>
+          <div className={styles.metricNote}>20t · 80.0% win · PF 9.02 · Avg MFE 2.15%</div>
+        </div>
+        <div className={styles.metric}>
+          <div className={styles.metricLabel}>ALL PASSING STOCKS</div>
+          <div className={styles.metricValue}>{hasDate ? rows.length : "—"}</div>
+          <div className={styles.metricNote}><Link href={`/h29-signals?date=${date}`} style={{ color: "#34d399", textDecoration: "underline" }}>Open H29 Signals Watchlist →</Link></div>
+        </div>
+      </section>
+      <section className={styles.ledger} aria-labelledby="kairos-h29-replay-title">
+        <div className={styles.sectionHeading}>
+          <h2 id="kairos-h29-replay-title">Kairos H29 v2 — #1 Pick Replay <span>{pick ? 1 : 0}</span></h2>
+          <span>{date} · IST · {isBlind ? "STRICT BLIND" : "DISCOVERY"}</span>
+        </div>
+        <div className={styles.tableWrap}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th scope="col">ENTRY → EXIT</th>
+                <th scope="col">STOCK / CONTRACT</th>
+                <th scope="col">R.FAC / RANK</th>
+                <th scope="col">ACCEPTANCE</th>
+                <th scope="col">DTE / LOTS</th>
+                <th scope="col">OPT LTP</th>
+                <th scope="col">MFE%</th>
+                <th scope="col">5M SPOT%</th>
+                <th scope="col">EXIT</th>
+                <th scope="col">OPT P&L</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pick ? (
+                <tr>
+                  <td>{pick.cut} → {pick.runner_ex}</td>
+                  <td className={styles.contract}>{pick.sym} {pick.strike ? `${pick.strike} ${pick.side === "BULL" ? "CE" : "PE"}` : ""}<small>{pick.side} · {pick.sector} · PB{pick.pb_num}</small></td>
+                  <td className={styles.scoreCell}>{pick.rfac.toFixed(2)}<small>Rank #{pick.rfac_rank}</small></td>
+                  <td>{pick.bars_past_pd}b&gt;PD · {pick.bars_past_3d}b&gt;3D<small>PB {pick.pb_vs_pd_pct >= 0 ? "+" : ""}{pick.pb_vs_pd_pct.toFixed(2)}%</small></td>
+                  <td>{pick.dte !== null ? `${pick.dte}d` : "—"}<small>{pick.lots > 0 ? `${pick.lots} lot` : "Spot only"}</small></td>
+                  <td>{pick.opt_ltp !== null ? `₹${pick.opt_ltp.toFixed(2)}` : "—"}</td>
+                  <td>+{pick.mfe_pct.toFixed(2)}%</td>
+                  <td className={tone(pick.runner_ret)}>{pick.runner_ret >= 0 ? "+" : ""}{pick.runner_ret.toFixed(2)}%</td>
+                  <td><span className={styles.reason}>{pick.runner_rs}</span></td>
+                  <td className={pick.opt_pnl !== null ? tone(pick.opt_pnl) : styles.neutral}>{pick.opt_pnl !== null ? fmtMoney(pick.opt_pnl) : "—"}</td>
+                </tr>
+              ) : (
+                <tr><td colSpan={10} className={styles.emptyLedger}>{hasDate ? "NO TRADE (SKIP) — 0 stocks passed Kairos H29 v2 breakout-acceptance + R.Fac ≥ 1.15 gates." : "No replay archive for this date (covered: 2026-09-01 to 2026-11-27)."}</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+      <p className={styles.aiNote}>Zero-ML Kairos H29 v2 replay (Sep 1 – Nov 27, 2026): compulsory PDH/PDL + Clear-3D, prior-bar breakout acceptance (Bars&gt;PD ≥ 1, PB vs PD ≥ −0.20%), confirmed R.Fac ≥ 1.15 (Top-20), Clean ST(10,1), Macro + Asymmetric VIX, 5m Cash-Chart Runner exit. Live paper execution starts 2026-11-30 on VM2 Ocelot.</p>
     </div>
   );
 }
