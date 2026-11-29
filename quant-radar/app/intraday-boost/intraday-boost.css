@@ -239,6 +239,37 @@
   border-color: #34d399;
   color: #a7f3d0;
 }
+.pb-col-pill {
+  display: inline-block;
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  cursor: help;
+  white-space: nowrap;
+}
+.pb-col-pill.fresh-bull {
+  background: rgba(52, 211, 153, 0.22);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+}
+.pb-col-pill.fresh-bear {
+  background: rgba(251, 113, 133, 0.22);
+  color: #fda4af;
+  border: 1px solid rgba(251, 113, 133, 0.55);
+}
+.pb-col-pill.done {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+.pb-time-val {
+  font-weight: 700;
+  color: #f1f5f9;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
 .pb-pill {
   font-size: 9.5px;
   padding: 2px 6px;

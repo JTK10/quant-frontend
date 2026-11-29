@@ -26,9 +26,9 @@ export type RfacStockRow = {
   clearBull: 0 | 3 | 5;
   clearBear: 0 | 3 | 5;
   clearLevels: [number, number, number, number] | null; // [hi3, hi5, lo3, lo5]
-  pbScore: number | null;
-  pbTier: 0 | 1 | 2 | 3; // 0=none, 1=Early(45-49), 2=Watch(50-54), 3=Ready(>=55)
-  pbCut: string;
+  pbCount: number; // 0=none, 1=PB1, 2=PB2, 3=PB3...
+  pbCut: string;   // latest pullback IST timestamp (overwritten on PB2/PB3)
+  pbHist: string[]; // full pullback IST timestamp history up to current cut
   pbDir: 'BULL' | 'BEAR' | '';
 };
 
@@ -124,11 +124,14 @@ export function buildRfacSectorScope(
       const rawLevels = Array.isArray(r.cs_l) && r.cs_l.length === 4 && r.cs_l.every((v) => rfacNum(v) !== null)
         ? (r.cs_l as [number, number, number, number])
         : null;
-      const pbTier: 0 | 1 | 2 | 3 = r.pb_t === 3 ? 3 : r.pb_t === 2 ? 2 : r.pb_t === 1 ? 1 : 0;
-      const pbScore = pbTier > 0 ? rfacNum(r.pb_s) : null;
-      const pbCut = pbTier > 0 && typeof r.pb_cut === 'string' ? r.pb_cut : '';
+      const pbHist = Array.isArray(r.pb_hist)
+        ? r.pb_hist.filter((t): t is string => typeof t === 'string' && /^\d{2}:\d{2}$/.test(t))
+        : [];
+      const rawPbN = rfacNum(r.pb_n);
+      const pbCount = rawPbN !== null && rawPbN > 0 ? Math.floor(rawPbN) : pbHist.length;
+      const pbCut = pbCount > 0 && typeof r.pb_cut === 'string' ? r.pb_cut : pbHist.at(-1) ?? '';
       const rawPbDir = typeof r.pb_dir === 'string' ? r.pb_dir.toUpperCase() : '';
-      const pbDir: 'BULL' | 'BEAR' | '' = pbTier > 0 && (rawPbDir === 'BULL' || rawPbDir === 'BEAR') ? (rawPbDir as 'BULL' | 'BEAR') : '';
+      const pbDir: 'BULL' | 'BEAR' | '' = pbCount > 0 && (rawPbDir === 'BULL' || rawPbDir === 'BEAR') ? (rawPbDir as 'BULL' | 'BEAR') : '';
 
       const next: RfacStockRow = {
         symbol,
@@ -154,14 +157,14 @@ export function buildRfacSectorScope(
         clearBull,
         clearBear,
         clearLevels: rawLevels,
-        pbScore,
-        pbTier,
+        pbCount,
         pbCut,
+        pbHist,
         pbDir,
       };
 
       const prev = rows.get(symbol);
-      if (!prev || (prev.rfac === null && next.rfac !== null) || (prev.pbTier === 0 && next.pbTier > 0)) {
+      if (!prev || (prev.rfac === null && next.rfac !== null) || (prev.pbCount === 0 && next.pbCount > 0)) {
         rows.set(symbol, next);
       }
     }

@@ -188,13 +188,15 @@ assert(!ibClient.includes('32d causal daily-move denominator'));
 assert(!ibClient.includes('9:20 → LTP'));
 assert(!ibClient.includes('detailStock'));
 assert(ibClient.includes('className="tv-link"'));
-assert(ibClient.includes('Pullback ≥ 45% (All)'));
-assert(ibClient.includes('PB ★ ≥ 55%'));
-assert(ibClient.includes('pb-pill'));
+assert(ibClient.includes('Has Pullback (PB1+)'));
+assert(ibClient.includes('Fresh PB (≤15m)'));
+assert(ibClient.includes('PB Time'));
+assert(ibClient.includes('pb-col-pill'));
+assert(!ibClient.includes('className="rfac-bar"'), 'Horizontal R.Fac bar must be removed to accommodate Pullback & PB Time columns');
 assert(!ibClient.includes('router.refresh'));
 assert(nav.includes('/intraday-boost'));
 
-// 5. Verify causal Pullback AI projection in utils/rustyHistory.ts (zero lookahead + pb_v=1 native guard + real Nov 27 archive)
+// 5. Verify causal Pure Pullback (PB1/PB2/PB3 overwrite) projection in utils/rustyHistory.ts (zero lookahead + pb_v=2 native guard)
 const histExports = {};
 vm.runInNewContext(
   ts.transpileModule(fs.readFileSync('utils/rustyHistory.ts', 'utf8'), {
@@ -202,32 +204,38 @@ vm.runInNewContext(
   }).outputText,
   { exports: histExports, Map, Set, Math, Object, Array, Number, String, JSON, Buffer, Date, Promise },
 );
-const pbArchive = JSON.parse(fs.readFileSync('data/rusty-pullback-v54.json', 'utf8'));
+const pbArchive = JSON.parse(fs.readFileSync('data/rusty-pullback-pure.json', 'utf8'));
 const pbNov27 = pbArchive.dates['2026-11-27'];
-assert(pbNov27 && pbNov27.bull.DATAPATTNS && pbNov27.bull.DATAPATTNS[0] === '10:00', 'Nov 27 DATAPATTNS must trigger at 10:00 cut');
-assert(pbNov27.bull.HAL && pbNov27.bull.MAZDOCK && pbNov27.bull.SOLARINDS, 'Nov 27 HAL/MAZDOCK/SOLARINDS must be present');
+assert(pbNov27 && pbNov27.bull.DATAPATTNS && pbNov27.bull.DATAPATTNS[0] === '09:50', 'Nov 27 DATAPATTNS PB1 must trigger at 09:50 cut');
+assert(pbArchive.dates['2026-11-19'].bull.MARUTI[0] === '09:35', 'Nov 19 MARUTI PB1 must trigger at 09:35 cut');
+assert(pbArchive.dates['2026-11-23'].bull.POLICYBZR[0] === '09:40', 'Nov 23 POLICYBZR PB1 must trigger at 09:40 cut');
+assert(pbArchive.dates['2026-11-03'].bull.CDSL[0] === '09:40', 'Nov 3 CDSL PB1 must trigger at 09:40 cut');
+assert(pbArchive.dates['2026-11-25'].bull.DABUR[0] === '10:10', 'Nov 25 DABUR PB1 must trigger at 10:10 cut');
 
-const preCut = histExports.projectRustySnapshot({ cut: '09:55', bull: [{ s: 'DATAPATTNS' }, { s: 'MAZDOCK' }], bear: [] }, undefined, undefined, pbNov27);
-assert.equal(preCut.bull[0].pb_t, undefined, 'Zero lookahead: DATAPATTNS must NOT have pb_t at 09:55 cut');
-assert.equal(preCut.bull[1].pb_t, undefined, 'Zero lookahead: MAZDOCK must NOT have pb_t at 09:55 cut');
+const preCut = histExports.projectRustySnapshot({ cut: '09:45', bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(preCut.bull[0].pb_n, undefined, 'Zero lookahead: DATAPATTNS must NOT have pb_n at 09:45 cut');
 
-const atCut = histExports.projectRustySnapshot({ cut: '10:00', bull: [{ s: 'DATAPATTNS' }, { s: 'MAZDOCK' }], bear: [] }, undefined, undefined, pbNov27);
-assert.equal(atCut.bull[0].pb_t, 1, 'DATAPATTNS must show PB Early (tier 1) at 10:00 cut');
-assert.equal(atCut.bull[0].pb_cut, '10:00');
-assert.equal(atCut.bull[1].pb_t, 3, 'MAZDOCK must show PB Ready (tier 3) at 10:00 cut');
+const atPb1 = histExports.projectRustySnapshot({ cut: '09:50', bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(atPb1.bull[0].pb_n, 1, 'DATAPATTNS must show PB1 at 09:50 cut');
+assert.equal(atPb1.bull[0].pb_cut, '09:50');
 
-const nativeGuard = histExports.projectRustySnapshot({ cut: '10:00', pb_v: 1, bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
-assert.equal(nativeGuard.pb_v, 1);
-assert.equal(nativeGuard.bull[0].pb_t, undefined, 'pb_v=1 native VM2 snapshots must not be overwritten by historical archive');
+const atPb2 = histExports.projectRustySnapshot({ cut: '10:30', bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(atPb2.bull[0].pb_n, 2, 'DATAPATTNS must overwrite to PB2 at 10:30 cut');
+assert.equal(atPb2.bull[0].pb_cut, '10:30');
+assert.deepEqual(atPb2.bull[0].pb_hist, ['09:50', '10:30']);
+
+const nativeGuard = histExports.projectRustySnapshot({ cut: '10:30', pb_v: 2, bull: [{ s: 'DATAPATTNS' }], bear: [] }, undefined, undefined, pbNov27);
+assert.equal(nativeGuard.pb_v, 2);
+assert.equal(nativeGuard.bull[0].pb_n, undefined, 'pb_v=2 native VM2 snapshots must not be overwritten by historical archive');
 
 const pbBoard = buildRfacSectorScope({
-  cut: '10:00',
-  bull: [{ s: 'MAZDOCK', rfac: 1.87, rfac_c: 1.87, rfac_s: 'BULL', mv: 4.08, pb_s: 56, pb_t: 3, pb_cut: '10:00', pb_dir: 'BULL' }],
+  cut: '10:30',
+  bull: [{ s: 'DATAPATTNS', rfac: 1.98, rfac_c: 1.98, rfac_s: 'BULL', mv: 3.1, pb_n: 2, pb_cut: '10:30', pb_hist: ['09:50', '10:30'], pb_dir: 'BULL' }],
   bear: [],
-}, { ENERGY: ['MAZDOCK'] });
-assert.equal(pbBoard.bulls[0].pbTier, 3);
-assert.equal(pbBoard.bulls[0].pbScore, 56);
-assert.equal(pbBoard.bulls[0].pbCut, '10:00');
+}, { 'Capital Goods': ['DATAPATTNS'] });
+assert.equal(pbBoard.bulls[0].pbCount, 2);
+assert.equal(pbBoard.bulls[0].pbCut, '10:30');
+assert.deepEqual(pbBoard.bulls[0].pbHist, ['09:50', '10:30']);
 assert.equal(pbBoard.bulls[0].pbDir, 'BULL');
 
-console.log('PASS: R.Fac causal computation, Clear-Sky 3D/5D, Pullback AI v5.4 causal projection (zero lookahead, pb_v=1 guard, Nov 27 DATAPATTNS/HAL/MAZDOCK/SOLARINDS), Sector Scope math, and Intraday Boost polling reuse verified.');
+console.log('PASS: R.Fac causal computation, Clear-Sky 3D/5D, Pure Pullback PB1/PB2/PB3 overwrite (zero lookahead, pb_v=2 guard, MARUTI/POLICYBZR/CDSL/DABUR/DATAPATTNS), removed rfac-bar, Sector Scope math, and Intraday Boost polling reuse verified.');

@@ -14,10 +14,10 @@ import type { Snap } from "@/app/rusty/RustyClient";
 import "./intraday-boost.css";
 
 type Side = "bull" | "bear";
-type SortKey = "rfac" | "currRfac" | "move" | "oiBias" | "rvol" | "peakCut" | "pbScore";
+type SortKey = "rfac" | "currRfac" | "move" | "oiBias" | "rvol" | "peakCut" | "pbCut" | "pbCount";
 type RfacBand = "ALL" | "GE1" | "GE15" | "GE2" | "EARLY";
 type ClearSkyMode = 0 | 3 | 5;
-type PullbackMode = 0 | 1 | 2 | 3; // 0=All, 1=PB >=45% (All), 2=PB Watch >=50%, 3=PB Ready >=55%
+type PullbackMode = 0 | 1 | 2; // 0=All, 1=Has Pullback (PB1+), 2=Fresh PB (<=15m)
 type SideFilters = {
   band: RfacBand;
   clearSky: ClearSkyMode;
@@ -151,11 +151,21 @@ export default function IntradayBoostClient({
     }));
   };
 
+  const cutToMin = (hm: string): number | null => {
+    const m = hm.match(/^(\d{2}):(\d{2})/);
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const currentCutMin = cutToMin(currentCut);
+  const isFreshPb = (r: RfacStockRow): boolean => {
+    if (r.pbCount <= 0 || !r.pbCut || currentCutMin === null) return false;
+    const pm = cutToMin(r.pbCut);
+    return pm !== null && currentCutMin - pm >= 0 && currentCutMin - pm <= 15;
+  };
+
   const sortValue = (r: RfacStockRow, key: SortKey): number | null => {
-    if (key === "peakCut") {
-      const m = r.peakCut.match(/^(\d{2}):(\d{2})/);
-      return m ? Number(m[1]) * 60 + Number(m[2]) : null;
-    }
+    if (key === "peakCut") return cutToMin(r.peakCut);
+    if (key === "pbCut") return r.pbCount > 0 ? cutToMin(r.pbCut) : null;
+    if (key === "pbCount") return r.pbCount > 0 ? r.pbCount : null;
     const v = r[key];
     return finite(v) ? v : null;
   };
@@ -164,7 +174,7 @@ export default function IntradayBoostClient({
     const f = filters[side];
     const q = search.trim().toUpperCase();
     const sectorSet = selectedSector ? new Set(SECTOR_MEMBERS[selectedSector] || []) : null;
-    // When Clear-Sky (3D+ or 5D) or Pullback AI filter is active, evaluate across ALL active stocks so
+    // When Clear-Sky (3D+ or 5D) or Pullback filter is active, evaluate across ALL active stocks so
     // gap-ups or triggered pullbacks aren't hidden by a tiny dip below 09:20 open.
     const pool = f.clearSky > 0 || f.pullback > 0 ? board.all : source;
     const expectedDir = side === "bull" ? "BULL" : "BEAR";
@@ -173,7 +183,8 @@ export default function IntradayBoostClient({
         if (q && !r.symbol.includes(q)) return false;
         if (sectorSet && !sectorSet.has(r.symbol)) return false;
         if (f.hideStale && r.stale) return false;
-        if (f.pullback > 0 && (r.pbTier < f.pullback || (r.pbDir && r.pbDir !== expectedDir))) return false;
+        if (f.pullback === 1 && (r.pbCount <= 0 || (r.pbDir && r.pbDir !== expectedDir))) return false;
+        if (f.pullback === 2 && (!isFreshPb(r) || (r.pbDir && r.pbDir !== expectedDir))) return false;
         const clearVal = side === "bull" ? r.clearBull : r.clearBear;
         if (f.clearSky === 3 && clearVal < 3) return false;
         if (f.clearSky === 5 && clearVal < 5) return false;
@@ -209,12 +220,12 @@ export default function IntradayBoostClient({
   );
   const pbCounts = useMemo(
     () => ({
-      bAll: board.all.filter((r) => r.pbTier >= 1 && (r.pbDir || r.direction) === "BULL").length,
-      sAll: board.all.filter((r) => r.pbTier >= 1 && (r.pbDir || r.direction) === "BEAR").length,
-      bReady: board.all.filter((r) => r.pbTier >= 3 && (r.pbDir || r.direction) === "BULL").length,
-      sReady: board.all.filter((r) => r.pbTier >= 3 && (r.pbDir || r.direction) === "BEAR").length,
+      bAll: board.all.filter((r) => r.pbCount > 0 && (r.pbDir || r.direction) === "BULL").length,
+      sAll: board.all.filter((r) => r.pbCount > 0 && (r.pbDir || r.direction) === "BEAR").length,
+      bFresh: board.all.filter((r) => isFreshPb(r) && (r.pbDir || r.direction) === "BULL").length,
+      sFresh: board.all.filter((r) => isFreshPb(r) && (r.pbDir || r.direction) === "BEAR").length,
     }),
-    [board.all],
+    [board.all, currentCutMin],
   );
 
   const renderBoard = (side: Side, rows: RfacStockRow[], totalSide: number, boostedCount: number) => {
@@ -267,14 +278,13 @@ export default function IntradayBoostClient({
               {isBull ? "PDH" : "PDL"} broken
             </label>
             <select
-              aria-label={`${side} Pullback AI filter`}
+              aria-label={`${side} Pullback filter`}
               value={f.pullback}
               onChange={(e) => updateFilter(side, { pullback: Number(e.target.value) as PullbackMode })}
             >
               <option value={0}>Pullback: All</option>
-              <option value={1}>Pullback ≥ 45%</option>
-              <option value={2}>PB Watch ≥ 50%</option>
-              <option value={3}>PB ★ ≥ 55%</option>
+              <option value={1}>Has Pullback (PB1+)</option>
+              <option value={2}>Fresh PB (≤15m)</option>
             </select>
             <select
               aria-label={`${side} sort`}
@@ -282,7 +292,8 @@ export default function IntradayBoostClient({
               onChange={(e) => updateFilter(side, { sort: e.target.value as SortKey })}
             >
               <option value="rfac">Sort: R.Fac</option>
-              <option value="pbScore">Sort: Pullback AI</option>
+              <option value="pbCut">Sort: PB Time</option>
+              <option value="pbCount">Sort: PB Count</option>
               <option value="currRfac">Sort: Curr R.Fac</option>
               <option value="move">Sort: Move %</option>
               <option value="oiBias">Sort: OI Bias</option>
@@ -316,6 +327,16 @@ export default function IntradayBoostClient({
                   </button>
                 </th>
                 <th className="num">
+                  <button type="button" className={`sort ${f.sort === "pbCount" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "pbCount", descending: f.sort === "pbCount" ? !f.descending : true })}>
+                    Pullback{f.sort === "pbCount" ? (f.descending ? " ↓" : " ↑") : ""}
+                  </button>
+                </th>
+                <th className="num">
+                  <button type="button" className={`sort ${f.sort === "pbCut" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "pbCut", descending: f.sort === "pbCut" ? !f.descending : true })}>
+                    PB Time{f.sort === "pbCut" ? (f.descending ? " ↓" : " ↑") : ""}
+                  </button>
+                </th>
+                <th className="num">
                   <button type="button" className={`sort ${f.sort === "move" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "move", descending: f.sort === "move" ? !f.descending : true })}>
                     Move %{f.sort === "move" ? (f.descending ? " ↓" : " ↑") : ""}
                   </button>
@@ -334,21 +355,17 @@ export default function IntradayBoostClient({
                 rows.map((r, i) => {
                   const rf = r.rfac ?? 0;
                   const rfClass = rf >= 3 ? "extreme" : rf >= 2 ? "hot" : rf >= 1.5 ? "boost" : "";
-                  const barPct = Math.min(100, (rf / 4.0) * 100);
+                  const hasPb = r.pbCount > 0 && (!r.pbDir || r.pbDir === (isBull ? "BULL" : "BEAR"));
+                  const freshPb = hasPb && isFreshPb(r);
+                  const pbTip = hasPb
+                    ? (r.pbHist.length ? r.pbHist.map((t, k) => `PB${k + 1} @ ${t}`).join(" · ") : `PB${r.pbCount} @ ${r.pbCut}`)
+                    : undefined;
                   return (
                     <tr key={r.symbol}>
                       <td className="rank">{i + 1}</td>
                       <td>
                         <div className="stock-actions">
                           <span className="stock-name">{r.symbol}</span>
-                          {r.pbTier > 0 && (!r.pbDir || r.pbDir === (isBull ? "BULL" : "BEAR")) && (
-                            <span
-                              className={`pb-pill t${r.pbTier}`}
-                              title={`Favorable Pullback occurred${r.pbCut ? ` @ ${r.pbCut} IST` : ""} · Pullback AI v5.4: ${r.pbScore ?? "—"}% (Regime OK)`}
-                            >
-                              {r.pbTier === 3 ? `PB ★ ${r.pbScore ?? ""}%` : r.pbTier === 2 ? `PB ${r.pbScore ?? ""}%` : `PB Early ${r.pbScore ?? ""}%`}
-                            </span>
-                          )}
                           <button
                             type="button"
                             className="watch-add"
@@ -371,16 +388,32 @@ export default function IntradayBoostClient({
                         </div>
                       </td>
                       <td className="num">
-                        <div className="rfac-wrap">
-                          <div className="rfac-bar">
-                            <span style={{ width: `${barPct}%` }} />
-                          </div>
-                          <span className={`rfac-pill ${rfClass}`}>{fmt(r.rfac)}</span>
-                        </div>
+                        <span className={`rfac-pill ${rfClass}`}>{fmt(r.rfac)}</span>
                       </td>
                       <td className="num">
                         <span className="muted-val">{fmt(r.currRfac)}</span>
                         {r.stale && <span className="stale-tag" title="Price reversed sharply off R.Fac peak">STALE</span>}
+                      </td>
+                      <td className="num">
+                        {hasPb ? (
+                          <span
+                            className={`pb-col-pill ${freshPb ? (isBull ? "fresh-bull" : "fresh-bear") : "done"}`}
+                            title={pbTip}
+                          >
+                            {freshPb ? `★ PB${r.pbCount}` : `PB${r.pbCount}`}
+                          </span>
+                        ) : (
+                          <span className="muted-val">—</span>
+                        )}
+                      </td>
+                      <td className="num">
+                        {hasPb ? (
+                          <span className="pb-time-val" title={pbTip}>
+                            {r.pbCut || "—"}
+                          </span>
+                        ) : (
+                          <span className="muted-val">—</span>
+                        )}
                       </td>
                       <td className={`num ${(r.move ?? 0) >= 0 ? "positive" : "negative"}`}>{pct(r.move)}</td>
                       <td className="num muted-val">{r.peakCut || "—"}</td>
@@ -419,7 +452,7 @@ export default function IntradayBoostClient({
                 })
               ) : (
                 <tr>
-                  <td colSpan={8} className="empty">
+                  <td colSpan={10} className="empty">
                     {snapshotMissing
                       ? `Waiting for snapshot ${currentCut}…`
                       : currentCut && currentCut < "09:25"
@@ -544,8 +577,8 @@ export default function IntradayBoostClient({
               </span>
             </div>
 
-            <div className="ib-pb-bar" role="group" aria-label="Favorable Pullback AI filter">
-              <span className="ib-pb-title">Pullback AI (Favorable Pullback):</span>
+            <div className="ib-pb-bar" role="group" aria-label="Pullback filter on R.Fac stocks">
+              <span className="ib-pb-title">Pullback (All R.Fac Stocks):</span>
               <button
                 type="button"
                 className={`ib-cs-btn ${filters.bull.pullback === 0 && filters.bear.pullback === 0 ? "on" : ""}`}
@@ -557,28 +590,20 @@ export default function IntradayBoostClient({
                 type="button"
                 className={`ib-cs-btn pb-btn ${filters.bull.pullback === 1 && filters.bear.pullback === 1 ? "on" : ""}`}
                 onClick={() => setBothPullback(1)}
-                title="Shows all stocks where a favorable pullback occurred (v5.4 ≥ 45% + Regime OK — includes PB ★, PB Watch & PB Early)"
+                title="Shows all R.Fac stocks with at least one pullback today (PB1, PB2, PB3...)"
               >
-                Pullback ≥ 45% (All)
+                Has Pullback (PB1+)
               </button>
               <button
                 type="button"
                 className={`ib-cs-btn pb-btn ${filters.bull.pullback === 2 && filters.bear.pullback === 2 ? "on" : ""}`}
                 onClick={() => setBothPullback(2)}
-                title="Shows stronger pullbacks (v5.4 ≥ 50% + Regime OK — includes PB ★ & PB Watch)"
+                title="Shows stocks with a fresh pullback within the last 15 minutes of the active snapshot"
               >
-                PB Watch ≥ 50%
-              </button>
-              <button
-                type="button"
-                className={`ib-cs-btn pb-btn ${filters.bull.pullback === 3 && filters.bear.pullback === 3 ? "on" : ""}`}
-                onClick={() => setBothPullback(3)}
-                title="Shows highest-conviction pullbacks only (v5.4 ≥ 55% + Regime OK)"
-              >
-                PB ★ ≥ 55%
+                Fresh PB (≤15m)
               </button>
               <span className="ib-cs-hint">
-                All ≥45%: {pbCounts.bAll}B / {pbCounts.sAll}S · ★ ≥55%: {pbCounts.bReady}B / {pbCounts.sReady}S
+                With PB: {pbCounts.bAll}B / {pbCounts.sAll}S · Fresh ≤15m: {pbCounts.bFresh}B / {pbCounts.sFresh}S
               </span>
             </div>
 

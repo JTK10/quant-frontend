@@ -9,7 +9,7 @@ import {readRustyRvolArchive} from '@/utils/rustyRvolArchive';
 import {readRustyNovemberArchive} from '@/utils/rustyNovemberArchive';
 import {enrichRustySessionRfac} from '@/utils/rfac';
 import cleanRunnerArchive from '@/data/rusty-clean-runners.json';
-import pullbackArchive from '@/data/rusty-pullback-v54.json';
+import pullbackArchive from '@/data/rusty-pullback-pure.json';
 
 const cleanRunnerByDate=((cleanRunnerArchive as unknown) as {dates?:Record<string,RustyCleanRunnerDay>}).dates??{};
 const pullbackByDate=((pullbackArchive as unknown) as {dates?:Record<string,RustyPullbackDay>}).dates??{};
