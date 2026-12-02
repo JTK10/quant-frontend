@@ -117,6 +117,7 @@ const NAV_ITEMS: any[] = [
   { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
   { href: "/kairos", icon: Bot, label: "Kairos", color: "#22d3ee", rgb: "34,211,238" },
   { href: "/h29-signals", icon: Radar, label: "H29 Signals", color: "#34d399", rgb: "52,211,153" },
+  { href: "/h29-swing", icon: TrendingUp, label: "H29 Swing", color: "#10b981", rgb: "16,185,129" },
 // Hidden from navigation at user request (2026-11-01). Routes and services remain available.
 // { href: "/pallas", icon: Cat, label: "Pallas", color: "#5ad9ee", rgb: "90,217,238" },
 // { href: "/irbis", icon: Radar, label: "Irbis", color: "#5ee4c0", rgb: "94,228,192" },
