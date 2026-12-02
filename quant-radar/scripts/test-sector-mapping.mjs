@@ -40,7 +40,13 @@ for(const [symbol,sector] of Object.entries(overrides)){
 assert.equal(members['PVT BANK'].length,14);
 assert.equal(members.CEMENT.length,5);
 assert.equal(members['Consumer Durables'].length,9);
-assert.equal(members['Capital Goods'].length,12);
+assert.equal(members['Capital Goods'].length,13);
+assert(members.Chemicals.includes('ACUTAAS'));
+assert(members['Capital Goods'].includes('APARINDS'));
+assert(members.Services.includes('ADANIPORTS'));
+assert.equal(production.ACUTAAS,'Chemicals');
+assert.equal(production.APARINDS,'Capital Goods');
+assert.equal(production.ADANIPORTS,'Services');
 for(const removed of ['Construction Materials','Construction','Textiles'])assert(!(removed in members));
 assert(!('CEMENT|ALL' in history['10:00']),'Changed groups must not use old-membership baselines');
 assert('BANK|ALL' in history['10:00']);

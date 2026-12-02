@@ -23,6 +23,7 @@
     "APOLLOHOSP"
   ],
   "Capital Goods": [
+    "APARINDS",
     "ASTRAL",
     "BEL",
     "COCHINSHIP",
@@ -43,11 +44,13 @@
     "INDUSTOWER"
   ],
   "Services": [
+    "ADANIPORTS",
     "CONCOR",
     "DELHIVERY",
     "INDIGO"
   ],
   "Chemicals": [
+    "ACUTAAS",
     "COROMANDEL",
     "NAVINFLUOR",
     "PIDILITIND",
