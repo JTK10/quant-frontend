@@ -50,8 +50,12 @@ UPSTOX_HIST_V2 = "https://api.upstox.com/v2/historical-candle/{key}/day/{to_date
 UPSTOX_INTRA_V3 = "https://api.upstox.com/v3/historical-candle/intraday/{key}/days/1"
 
 BROWSER_HDR = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
     "Accept": "application/json,text/csv,*/*",
+}
+UPSTOX_HDR = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+    "Accept": "application/json",
 }
 
 # Exact S9 Balanced Production Parameters
@@ -475,7 +479,7 @@ def analyze_stock_bars(
 def fetch_upstox_today_bar(instrument_key: str) -> Optional[Tuple[str, float, float, float, float, float]]:
     qk = urllib.parse.quote(instrument_key, safe="")
     url = UPSTOX_INTRA_V3.format(key=qk)
-    st, raw = http_get_bytes(url, headers={"Accept": "application/json"}, timeout=12)
+    st, raw = http_get_bytes(url, headers=UPSTOX_HDR, timeout=12)
     if st != 200 or not raw:
         return None
     try:
@@ -569,7 +573,7 @@ def sync_eod_bhavcopy_and_indices(con: sqlite3.Connection) -> str:
     for isym, ikey in SECTOR_INDICES.items():
         qk = urllib.parse.quote(ikey, safe="")
         for url in (UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_d), UPSTOX_INTRA_V3.format(key=qk)):
-            st, raw = http_get_bytes(url, headers={"Accept": "application/json"}, timeout=15)
+            st, raw = http_get_bytes(url, headers=UPSTOX_HDR, timeout=15)
             if st == 200 and raw:
                 try:
                     for c in (json.loads(raw.decode("utf-8")).get("data") or {}).get("candles") or []:
@@ -610,7 +614,7 @@ def sync_eod_bhavcopy_and_indices(con: sqlite3.Connection) -> str:
         fr_full = (today - timedelta(days=480)).isoformat()
         for sym, key in splits[:10]:
             qk = urllib.parse.quote(key, safe="")
-            st, raw = http_get_bytes(UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_full), headers={"Accept": "application/json"}, timeout=20)
+            st, raw = http_get_bytes(UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_full), headers=UPSTOX_HDR, timeout=20)
             if st == 200 and raw:
                 cs = (json.loads(raw.decode("utf-8")).get("data") or {}).get("candles") or []
                 s_rows = [(sym, str(c[0])[:10], float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5] or 0)) for c in cs if len(c) >= 6 and float(c[2]) > 0]
@@ -1417,6 +1421,7 @@ def run_phase(phase: str, db_path: Path = DEFAULT_DB, publish: bool = True) -> d
         ).fetchall()
 
         live_ready = fetch_today_bars_parallel({r[0]: r[1] for r in ready_rows}, max_workers=8)
+        log(f"15:18 live bars fetched: indices={len(live_idx)}/{len(SECTOR_INDICES)}, ready={len(live_ready)}/{len(ready_rows)}")
         bot_active = get_state(con, "status", "ACTIVE") == "ACTIVE"
         cands_to_enter: List[dict] = []
 

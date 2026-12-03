@@ -634,7 +634,7 @@ class KairosCleanRunnerEngine:
                     cr_cut = str(row.get("cr_cut") or "")
                     if tier not in ALLOWED_TIERS or cr_cut != hm_now:
                         continue
-                    sym = str(row.get("n") or row.get("symbol") or "").upper()
+                    sym = str(row.get("s") or row.get("n") or row.get("symbol") or "").upper()
                     if not sym:
                         continue
                     incoming.append({
