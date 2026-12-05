@@ -21,6 +21,8 @@ export type H29SignalRow = {
   body: number;
   n50_rac: number;
   sec_score: number;
+  oi_wall_pct?: number | null;
+  oi_flow?: number | null;
   dte?: number | null;
   strike?: number | null;
   opt_ltp?: number | null;
@@ -124,6 +126,7 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
         <span>Compulsory PDH/PDL + Clear-3D</span>
         <span>Bars&gt;PD ≥ 1 · PB vs PD ≥ −0.20%</span>
         <span>R.Fac ≥ 1.15 (Top-20)</span>
+        <span>OI Wall ≥ 1.0% · OI Flow &gt; 0</span>
         <span>Clean ST(10,1) · ER ≥ 0.28 · Body ≥ 0.40</span>
         <span>Window 09:40–11:00 IST</span>
         {lastCut && <span>Cut {lastCut} IST</span>}
@@ -187,6 +190,8 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
               <th>BODY</th>
               <th>N50</th>
               <th>SEC</th>
+              <th>OI WALL%</th>
+              <th>OI FLOW</th>
               <th>DTE / OPT</th>
               <th>MFE%</th>
               <th>5M SPOT%</th>
@@ -198,7 +203,7 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
           <tbody>
             {filtered.length === 0 ? (
               <tr>
-                <td colSpan={21} className={styles.empty}>
+                <td colSpan={23} className={styles.empty}>
                   {hasArchiveDay
                     ? `NO TRADE (${dateStr}) — 0 stocks passed all Kairos H29 v2 breakout-acceptance + R.Fac ≥ 1.15 gates.`
                     : `No H29 Signals archive recorded for ${dateStr} (historical archive covers 2026-09-01 to 2026-11-27; live feed begins 2026-11-30).`}
@@ -228,6 +233,12 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
                   <td>{Number(r.body).toFixed(2)}</td>
                   <td>{r.n50_rac > 0 ? "+" : ""}{Number(r.n50_rac).toFixed(0)}</td>
                   <td>{r.sec_score > 0 ? "+" : ""}{Number(r.sec_score).toFixed(2)}</td>
+                  <td className={r.oi_wall_pct == null ? styles.muted : r.oi_wall_pct >= 1.0 ? styles.pos : styles.amber}>
+                    {r.oi_wall_pct == null ? "—" : r.oi_wall_pct >= 4.9 ? "CLEAR" : `+${Number(r.oi_wall_pct).toFixed(1)}%`}
+                  </td>
+                  <td className={r.oi_flow == null ? styles.muted : r.oi_flow > 0 ? styles.pos : styles.neg}>
+                    {r.oi_flow == null ? "—" : `${r.oi_flow > 0 ? "+" : ""}${Number(r.oi_flow).toFixed(1)}%`}
+                  </td>
                   <td className={styles.muted}>
                     {r.dte !== null && r.dte !== undefined ? `${r.dte}d` : "—"}
                     {r.opt_ltp !== null && r.opt_ltp !== undefined ? ` · ₹${Number(r.opt_ltp).toFixed(1)}` : ""}

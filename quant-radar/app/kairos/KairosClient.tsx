@@ -158,7 +158,7 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
         {ctrlMsg && <p className={ctrlMsg.kind === "ok" ? styles.ctrlOk : styles.ctrlErr} role="status">{ctrlMsg.text}</p>}
         <div className={styles.rules}>
           <span><ShieldCheck size={13}/>Compulsory PDH/PDL + Clear-3D · Bars&gt;PD ≥ 1 · PB vs PD ≥ −0.20%</span>
-          <span><Crosshair size={13}/>R.Fac ≥ 1.15 (Top-20) · Clean ST(10,1) · Macro + Asymmetric VIX · 09:40–11:00</span>
+          <span><Crosshair size={13}/>R.Fac ≥ 1.15 (Top-20) · OI Wall ≥ 1.0% · OI Flow &gt; 0 · Clean ST(10,1) · 09:40–11:00</span>
           <span><Activity size={13}/>5m Spot Exit: −0.55% close SL · −1.00% hard · Stepped Runner Trail to 15:15</span>
           <span><Clock3 size={13}/>Prime DTE ≥ 5 · ATM LTP ≥ ₹2 · ₹30k budget (₹35k 1-lot cap) · Net after charges</span>
         </div>
