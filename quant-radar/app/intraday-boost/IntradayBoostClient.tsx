@@ -9,7 +9,9 @@ import {
   readChartWatchlist,
 } from "@/utils/chartWatchlist";
 import { buildRfacSectorScope, type RfacStockRow } from "@/utils/rfacSector";
+import { mergeRfacLiveIntoSnap, type RfacLiveDoc } from "@/utils/rfacLiveMerge";
 import { SECTOR_MEMBERS } from "@/utils/sectorMembers";
+import { sessionPollingDelay } from "@/utils/sessionPolling";
 import type { Snap } from "@/app/rusty/RustyClient";
 import "./intraday-boost.css";
 
@@ -78,8 +80,75 @@ export default function IntradayBoostClient({
           0,
           cuts.findIndex(([c]) => c === selectedCut),
         );
-  const snap = cuts[active]?.[1];
-  const currentCut = cuts[active]?.[0] || "";
+  const isLatest = selectedCut === null || active === cuts.length - 1;
+  const baseSnap = cuts[active]?.[1];
+  const baseCut = cuts[active]?.[0] || "";
+  const [liveDoc, setLiveDoc] = useState<RfacLiveDoc | null>(null);
+
+  // Guarded 1-minute live R.Fac overlay: ONLY when viewing today's latest cut during IST market hours while visible.
+  useEffect(() => {
+    setLiveDoc(null);
+    if (!isLatest) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ctrl: AbortController | null = null;
+    let lastAt = 0;
+    let dead = false;
+
+    const pull = async () => {
+      if (dead || document.hidden || sessionPollingDelay(dateStr, 60_000) !== 60_000) return;
+      ctrl?.abort();
+      ctrl = new AbortController();
+      lastAt = Date.now();
+      try {
+        const res = await fetch(`/api/rfac-live?date=${encodeURIComponent(dateStr)}`, {
+          cache: "default",
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const j = await res.json();
+        if (!dead && j && j.date === dateStr) setLiveDoc(j.live || null);
+      } catch {
+        // fail-open: retain last 5m or 1m snapshot
+      }
+    };
+
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (dead || document.hidden) return;
+      const delay = sessionPollingDelay(dateStr, 60_000);
+      if (delay !== 60_000) return;
+      timer = setTimeout(() => {
+        void pull().finally(schedule);
+      }, 60_000);
+    };
+
+    const onVis = () => {
+      if (!document.hidden && sessionPollingDelay(dateStr, 60_000) === 60_000 && Date.now() - lastAt >= 45_000) {
+        void pull();
+      }
+      schedule();
+    };
+
+    if (!document.hidden && sessionPollingDelay(dateStr, 60_000) === 60_000) {
+      void pull();
+    }
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [dateStr, isLatest]);
+
+  const snap = useMemo(
+    () => (isLatest ? mergeRfacLiveIntoSnap(baseSnap, liveDoc) : baseSnap) ?? baseSnap,
+    [isLatest, baseSnap, liveDoc],
+  );
+  const currentCut = String(snap?.cut || baseCut || "");
+  const isLive1m = Boolean(isLatest && liveDoc?.cut && currentCut === String(liveDoc.cut).slice(0, 5) && currentCut > baseCut);
   const snapshotMissing = !!snap && !Array.isArray(snap.bull) && !Array.isArray(snap.bear);
 
   const [search, setSearch] = useState("");
@@ -662,7 +731,7 @@ export default function IntradayBoostClient({
 
             <footer className="ib-foot">
               <span>
-                {active + 1} / {cuts.length} · {currentCut} IST
+                {active + 1} / {cuts.length} · {currentCut} IST {isLive1m ? "· LIVE 1m" : ""}
               </span>
             </footer>
           </>

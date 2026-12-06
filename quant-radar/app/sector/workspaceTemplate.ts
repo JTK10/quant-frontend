@@ -139,7 +139,7 @@ tbody tr:hover{background:#16212e}
 /*__PAYLOAD__*/
 const $=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const INDEX_SECTORS=new Set(['NIFTY 50','NIFTY MID SELECT','SENSEX']);
-let date=META.date,cut='',sector='PSU BANK',bucket='ALL',view='scope',data={},historical={},rows=[],visible=[],sort='rfac',desc=true,request=0;const cache=new Map();let controller=null,live=true,timer=null,lastFetch=0,watchlist=new Set();
+let date=META.date,cut='',liveCut='',sector='PSU BANK',bucket='ALL',view='scope',data={},historical={},rows=[],visible=[],sort='rfac',desc=true,request=0;const cache=new Map();let controller=null,liveCtrl=null,live=true,timer=null,liveTimer=null,lastFetch=0,lastLiveFetch=0,watchlist=new Set();
 window.addEventListener('message',e=>{if(e.origin!==location.origin||e.source!==parent||e.data?.type!=='SECTOR_WATCHLIST')return;watchlist=new Set(e.data.symbols||[]);if(cut)render();});
 const num=v=>v===''||v==null?null:Number.isFinite(Number(v))?Number(v):null;
 const fmt=(v,sign=false)=>num(v)===null?'—':(sign&&Number(v)>0?'+':'')+Number(v).toFixed(2);
@@ -183,10 +183,53 @@ async function session(d,t='',s=sector,force=false){
   $('feedStatus').textContent='Published '+date+' '+cut+' IST · Sector Scope · '+(live?'Latest mode · checks every 5 minutes when eligible':'Historical snapshot · no polling');
  }catch(e){if(e.name==='AbortError'||token!==request)return;$('feedStatus').textContent=e.message+(cut?' · Showing last successful '+date+' '+cut+' snapshot (stale).':'');if(!cut)$('stocks').innerHTML='<tr><td colspan="9" class="empty">'+esc(e.message)+'</td></tr>';}
 }
-function selectCut(t){live=false;session(date,t);schedule();}
-function schedule(){clearTimeout(timer);const delay=live&&!document.hidden?sessionPollingDelay(date,300000):null;if(delay!==null)timer=setTimeout(()=>{if(!document.hidden&&live){lastFetch=Date.now();session(date,'',sector,true);}schedule();},delay);}
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&live&&sessionPollingDelay(date,300000)!==null&&Date.now()-lastFetch>=300000){lastFetch=Date.now();session(date,'',sector,true);}schedule();});
-window.addEventListener('pagehide',()=>{controller?.abort();clearTimeout(timer);});
+function applyLive1m(liveDoc){
+ if(!live||!liveDoc||!Array.isArray(liveDoc.rows)||!liveDoc.rows.length||!cut)return;
+ const lc=String(liveDoc.cut||liveDoc.time||'').slice(0,5);
+ if(!lc||lc<=cut)return;
+ const bySym=new Map();
+ for(const raw of liveDoc.rows){if(Array.isArray(raw)&&raw.length>=12)bySym.set(String(raw[0]||'').toUpperCase(),raw);}
+ if(!bySym.size)return;
+ const base=data[cut]||[];
+ if(!base.length)return;
+ const fi=Object.fromEntries(META.fields.map((k,i)=>[k,i]));
+ data[cut]=base.map(arr=>{
+  const sym=String(arr[fi.symbol]||'').toUpperCase();
+  const lr=bySym.get(sym);if(!lr)return arr;
+  const copy=[...arr];
+  const sgn=lr[5]==='B'?'BULL':'BEAR',rf=Number(lr[3]),rfc=Number(lr[4]);
+  copy[fi.price]=Number(lr[1]);copy[fi.move_pct]=Number(lr[2]);copy[fi.direction]=sgn;
+  copy[fi.rfac]=Math.max(rf,Number(copy[fi.rfac]||0));copy[fi.curr_rfac]=rfc;
+  copy[fi.signed_rfac]=sgn==='BULL'?copy[fi.rfac]:-copy[fi.rfac];
+  copy[fi.stale]=(copy[fi.rfac]>=1.2&&(copy[fi.rfac]-rfc)>=0.5)?1:0;
+  copy[fi.peak_cut]=String(lr[6]||lc);copy[fi.o20]=Number(lr[7]);
+  if(Number(lr[8])===1){copy[fi.pdh_pdl_broken]='YES';if(!copy[fi.pdh_pdl_break_time])copy[fi.pdh_pdl_break_time]=String(lr[9]||lc);}
+  return copy;
+ });
+ liveCut=lc;render();
+ $('feedStatus').textContent='Live 1m '+date+' '+lc+' IST (5m base '+cut+') · Sector Scope · updates every 1 min while visible';
+}
+async function pullLive1m(){
+ if(!live||document.hidden||sessionPollingDelay(date,60000)!==60000)return;
+ liveCtrl?.abort();liveCtrl=new AbortController();lastLiveFetch=Date.now();
+ try{
+  const r=await fetch('/api/rfac-live?date='+encodeURIComponent(date),{cache:'default',signal:liveCtrl.signal});
+  if(!r.ok)return;const j=await r.json();if(j&&j.date===date&&j.live)applyLive1m(j.live);
+ }catch{}
+}
+function selectCut(t){live=false;liveCut='';clearTimeout(liveTimer);liveCtrl?.abort();session(date,t);schedule();}
+function schedule(){
+ clearTimeout(timer);clearTimeout(liveTimer);
+ const delay=live&&!document.hidden?sessionPollingDelay(date,300000):null;
+ if(delay!==null)timer=setTimeout(()=>{if(!document.hidden&&live){lastFetch=Date.now();liveCut='';session(date,'',sector,true);}schedule();},delay);
+ if(live&&!document.hidden&&sessionPollingDelay(date,60000)===60000)liveTimer=setTimeout(()=>{void pullLive1m().finally(()=>{if(live&&!document.hidden)schedule();});},60000);
+}
+document.addEventListener('visibilitychange',()=>{
+ if(!document.hidden&&live&&sessionPollingDelay(date,300000)!==null&&Date.now()-lastFetch>=300000){lastFetch=Date.now();liveCut='';session(date,'',sector,true);}
+ else if(!document.hidden&&live&&sessionPollingDelay(date,60000)===60000&&Date.now()-lastLiveFetch>=45000){void pullLive1m();}
+ schedule();
+});
+window.addEventListener('pagehide',()=>{controller?.abort();liveCtrl?.abort();clearTimeout(timer);clearTimeout(liveTimer);});
 function renderMarket(){
  const unique=[...new Map(rows.map(r=>[r.symbol,r])).values()];
  for(const side of ['BULL','BEAR']){
@@ -222,7 +265,7 @@ function renderTowers(cardsArg){
   const x=left+gap*(i+.5),v=d.score??0,y=zero-Math.max(v,0)*scale,ht=Math.max(2,Math.abs(v)*scale),color=d.score===null?'#546274':v>=0?'#4adea8':'#ff7187',active=d.sec===sector;
   svg+='<g class="towerbar" role="button" tabindex="0" data-tower="'+esc(d.sec)+'" aria-label="'+esc(d.sec)+': '+(d.score===null?'unavailable':fmt(v,true)+' Sector Score')+'"><title>'+esc(d.sec)+' · Sector Score '+fmt(d.score,true)+' · Net R.Fac '+fmt(d.net,true)+' · Avg R.Fac '+fmt(d.avg)+' · Bull '+d.bull+' / Bear '+d.bear+' · Boosted ≥1.5: '+d.boosted+'</title><rect x="'+(x-15).toFixed(1)+'" y="'+y.toFixed(1)+'" width="30" height="'+ht.toFixed(1)+'" rx="3" fill="'+color+'" opacity="'+(active?1:.78)+'" stroke="'+(active?'#e5edf7':'none')+'"/><text x="'+x.toFixed(1)+'" y="'+(v>=0?y-6:y+ht+13).toFixed(1)+'" text-anchor="middle" font-size="10.5" font-weight="650" fill="'+color+'">'+(d.score===null?'—':fmt(v,true))+'</text><text transform="translate('+(x-3).toFixed(1)+',235) rotate(32)" font-size="10" fill="'+(active?'#fff':'#9aacc1')+'">'+esc(d.sec)+'</text></g>';
  }
- $('towerChart').innerHTML=svg+'</svg>';$('towerStamp').textContent=date+' · '+cut+' IST';
+ $('towerChart').innerHTML=svg+'</svg>';$('towerStamp').textContent=date+' · '+(liveCut||cut)+' IST'+(liveCut?' · LIVE 1m':'');
 }
 function renderTfGrid(cards){
  if(!$('tfGrid'))return;
@@ -279,7 +322,7 @@ function matchBucket(r,b){
 }
 function render(){
  rows=(data[cut]||[]).map(values=>Object.fromEntries(META.fields.map((k,i)=>[k,values[i]])));
- $('clock').textContent=cut+' IST';$('slider').value=Object.keys(data).sort().indexOf(cut);$('cut').value=cut;
+ $('clock').textContent=(liveCut||cut)+' IST';$('slider').value=Object.keys(data).sort().indexOf(cut);$('cut').value=cut;
  renderMarket();
  const cards=computeSectorCards();
  renderTowers(cards);
