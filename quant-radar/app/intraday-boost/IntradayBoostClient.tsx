@@ -630,7 +630,7 @@ export default function IntradayBoostClient({
                       className={`ib-sector-card ${isActive ? "selected" : ""}`}
                       key={s.sec}
                       onClick={() => setSelectedSector((cur) => (cur === s.sec ? "" : s.sec))}
-                      title={`${s.sec}: Daily Sector Score ${fmt(s.sectorScore, true)} (Top-5 Σ(% × R.Fac) ÷ 10) · Net R.Fac ${fmt(s.netRfac, true)} · Avg R.Fac ${fmt(s.avgRfac)} · ${s.bull} Bull / ${s.bear} Bear · ${s.boosted} boosted (≥1.5). Click to filter Bulls & Bears below.`}
+                      title={`${s.sec}: Daily Sector Score ${fmt(s.sectorScore, true)} · Net R.Fac ${fmt(s.netRfac, true)} · Avg R.Fac ${fmt(s.avgRfac)} · ${s.bull} Bull / ${s.bear} Bear · ${s.boosted} boosted (≥1.5). Click to filter Bulls & Bears below.`}
                     >
                       <div className="ib-sec-top">
                         <b>{s.sec}</b>
@@ -689,8 +689,7 @@ export default function IntradayBoostClient({
           {showSectorDetails ? (
             <>
               <p className="ib-explain">
-                <b>{currentCut} IST</b> · <b>Daily Sector Score</b> takes each sector&apos;s top 5 stocks by R.Fac and computes{" "}
-                <b>Σ(% Change × R.Fac) ÷ 10</b> (positive = Bull leadership, negative = Bear leadership). Click any sector row to filter Bulls &amp; Bears.
+                <b>{currentCut} IST</b> · <b>Daily Sector Score</b> ranks sector momentum (positive = Bull leadership, negative = Bear leadership). Click any sector row to filter Bulls &amp; Bears.
               </p>
               {sectors.map((s) => (
                 <div

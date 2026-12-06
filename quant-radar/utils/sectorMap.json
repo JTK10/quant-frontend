@@ -1,219 +1,622 @@
 {
-  "360ONE": ["SENSEX"],
-  "ABB": ["SENSEX"],
-  "ABCAPITAL": ["SENSEX"],
-  "ADANIENSOL": ["NIFTY_ENERGY"],
-  "ADANIENT": ["NIFTY_50", "NIFTY_METAL"],
-  "ADANIGREEN": ["NIFTY_ENERGY"],
-  "ADANIPORTS": ["NIFTY_50"],
-  "ADANIPOWER": ["NIFTY_ENERGY"],
-  "ALKEM": ["NIFTY_PHARMA"],
-  "AMBER": ["SENSEX"],
-  "AMBUJACEM": ["NIFTY_CEMENT"],
-  "ANGELONE": ["NIFTY_FIN_SERVICE"],
-  "APLAPOLLO": ["NIFTY_METAL"],
-  "APOLLOHOSP": ["NIFTY_50"],
-  "ASHOKLEY": ["NIFTY_AUTO", "NIFTY_MID_SELECT"],
-  "ASIANPAINT": ["NIFTY_50"],
-  "ASTRAL": ["NIFTY_MID_SELECT"],
-  "AUBANK": ["NIFTY_BANK", "NIFTY_MID_SELECT"],
-  "AUROPHARMA": ["NIFTY_MID_SELECT", "NIFTY_PHARMA"],
-  "AXISBANK": ["NIFTY_PVT_BANK", "NIFTY_50", "NIFTY_BANK"],
-  "BAJAJ-AUTO": ["NIFTY_AUTO", "NIFTY_50"],
-  "BAJAJFINSV": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "BAJAJHLDNG": ["NIFTY_FIN_SERVICE"],
-  "BAJFINANCE": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "BANDHANBNK": ["NIFTY_PVT_BANK"],
-  "BANKBARODA": ["NIFTY_BANK", "NIFTY_PSU_BANK"],
-  "BANKINDIA": ["NIFTY_BANK", "NIFTY_PSU_BANK"],
-  "BDL": ["NIFTY_ENERGY"],
-  "BEL": ["NIFTY_50"],
-  "BHARATFORG": ["NIFTY_AUTO", "NIFTY_MID_SELECT"],
-  "BHARTIARTL": ["NIFTY_50"],
-  "BHEL": ["SENSEX"],
-  "BIOCON": ["NIFTY_PHARMA"],
-  "BLUESTARCO": ["NIFTY_ENERGY"],
-  "BOSCHLTD": ["NIFTY_AUTO"],
-  "BPCL": ["NIFTY_ENERGY"],
-  "BRITANNIA": ["NIFTY_FMCG"],
-  "BSE": ["NIFTY_FIN_SERVICE"],
-  "CAMS": ["NIFTY_IT"],
-  "CANBK": ["NIFTY_BANK", "NIFTY_PSU_BANK"],
-  "CDSL": ["NIFTY_FIN_SERVICE"],
-  "CGPOWER": ["NIFTY_ENERGY"],
-  "CHOLAFIN": ["NIFTY_FIN_SERVICE"],
-  "CIPLA": ["NIFTY_50", "NIFTY_PHARMA"],
-  "COALINDIA": ["NIFTY_50", "NIFTY_ENERGY"],
-  "COCHINSHIP": ["NIFTY_ENERGY"],
-  "COFORGE": ["NIFTY_IT", "NIFTY_MID_SELECT"],
-  "COLPAL": ["NIFTY_FMCG"],
-  "CONCOR": ["NIFTY_MID_SELECT"],
-  "CROMPTON": ["SENSEX"],
-  "CUMMINSIND": ["NIFTY_MID_SELECT"],
-  "DABUR": ["NIFTY_FMCG"],
-  "DALBHARAT": ["NIFTY_CEMENT"],
-  "DELHIVERY": ["SENSEX"],
-  "DIVISLAB": ["NIFTY_PHARMA"],
-  "DIXON": ["SENSEX"],
-  "DLF": ["NIFTY_REALTY"],
-  "DMART": ["NIFTY_FMCG"],
-  "DRREDDY": ["NIFTY_50", "NIFTY_PHARMA"],
-  "EICHERMOT": ["NIFTY_AUTO", "NIFTY_50"],
-  "ETERNAL": ["NIFTY_50", "NIFTY_FMCG"],
-  "EXIDEIND": ["NIFTY_AUTO"],
-  "FEDERALBNK": ["NIFTY_BANK", "NIFTY_PVT_BANK", "NIFTY_MID_SELECT"],
-  "FORCEMOT": ["NIFTY_AUTO"],
-  "FORTIS": ["NIFTY_PHARMA"],
-  "GAIL": ["SENSEX"],
-  "GLENMARK": ["NIFTY_PHARMA"],
-  "GMRAIRPORT": ["NIFTY_ENERGY"],
-  "GODFRYPHLP": ["NIFTY_FMCG"],
-  "GODREJCP": ["NIFTY_FMCG"],
-  "GODREJPROP": ["NIFTY_REALTY", "NIFTY_MID_SELECT"],
-  "GRASIM": ["NIFTY_50"],
-  "GVT&D": ["NIFTY_ENERGY"],
-  "HAL": ["SENSEX"],
-  "HAVELLS": ["SENSEX"],
-  "HCLTECH": ["NIFTY_IT", "NIFTY_50"],
-  "HDFCAMC": ["NIFTY_FIN_SERVICE", "NIFTY_MID_SELECT"],
-  "HDFCBANK": ["NIFTY_PVT_BANK", "NIFTY_50", "NIFTY_BANK"],
-  "HDFCLIFE": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "HEROMOTOCO": ["NIFTY_AUTO"],
-  "HINDALCO": ["NIFTY_50", "NIFTY_METAL"],
-  "HINDPETRO": ["NIFTY_ENERGY", "NIFTY_MID_SELECT"],
-  "HINDUNILVR": ["NIFTY_50", "NIFTY_FMCG"],
-  "HINDZINC": ["NIFTY_METAL"],
-  "HUDCO": ["NIFTY_FIN_SERVICE"],
-  "HYUNDAI": ["NIFTY_AUTO"],
-  "ICICIBANK": ["NIFTY_PVT_BANK", "NIFTY_50", "NIFTY_BANK"],
-  "ICICIGI": ["NIFTY_FIN_SERVICE"],
-  "ICICIPRULI": ["NIFTY_FIN_SERVICE"],
-  "IDEA": ["NIFTY_MID_SELECT"],
-  "IDFCFIRSTB": ["NIFTY_BANK", "NIFTY_PVT_BANK", "NIFTY_MID_SELECT"],
-  "IEX": ["SENSEX"],
-  "INDHOTEL": ["NIFTY_MID_SELECT"],
-  "INDIANB": ["NIFTY_BANK", "NIFTY_PSU_BANK"],
-  "INDIGO": ["NIFTY_50"],
-  "INDUSINDBK": ["NIFTY_BANK", "NIFTY_PVT_BANK"],
-  "INDUSTOWER": ["SENSEX"],
-  "INFY": ["NIFTY_IT", "NIFTY_50"],
-  "INOXWIND": ["NIFTY_ENERGY"],
-  "IOC": ["NIFTY_ENERGY"],
-  "IRCTC": ["SENSEX"],
-  "IREDA": ["NIFTY_ENERGY"],
-  "IRFC": ["NIFTY_FIN_SERVICE"],
-  "ITC": ["NIFTY_50", "NIFTY_FMCG"],
-  "JINDALSTEL": ["NIFTY_METAL"],
-  "JIOFIN": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "JSWENERGY": ["NIFTY_ENERGY"],
-  "JSWSTEEL": ["NIFTY_50", "NIFTY_METAL"],
-  "JUBLFOOD": ["NIFTY_MID_SELECT"],
-  "KALYANKJIL": ["NIFTY_FMCG"],
-  "KAYNES": ["NIFTY_IT"],
-  "KEI": ["SENSEX"],
-  "KFINTECH": ["SENSEX"],
-  "KOTAKBANK": ["NIFTY_PVT_BANK", "NIFTY_50", "NIFTY_BANK"],
-  "KPITTECH": ["NIFTY_IT"],
-  "LAURUSLABS": ["NIFTY_PHARMA"],
-  "LICHSGFIN": ["NIFTY_FIN_SERVICE"],
-  "LICI": ["NIFTY_FIN_SERVICE"],
-  "LODHA": ["NIFTY_REALTY"],
-  "LT": ["NIFTY_50"],
-  "LTF": ["SENSEX"],
-  "LTM": ["SENSEX"],
-  "LUPIN": ["NIFTY_MID_SELECT", "NIFTY_PHARMA"],
-  "M&M": ["NIFTY_AUTO", "NIFTY_50"],
-  "MANAPPURAM": ["SENSEX"],
-  "MANKIND": ["NIFTY_PHARMA"],
-  "MARICO": ["NIFTY_FMCG"],
-  "MARUTI": ["NIFTY_AUTO", "NIFTY_50"],
-  "MAXHEALTH": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "MAZDOCK": ["NIFTY_ENERGY"],
-  "MCX": ["SENSEX"],
-  "MFSL": ["SENSEX"],
-  "MOTHERSON": ["NIFTY_AUTO"],
-  "MOTILALOFS": ["NIFTY_FIN_SERVICE"],
-  "MPHASIS": ["NIFTY_IT", "NIFTY_MID_SELECT"],
-  "MUTHOOTFIN": ["NIFTY_FIN_SERVICE"],
-  "NAM-INDIA": ["NIFTY_FIN_SERVICE"],
-  "NATIONALUM": ["NIFTY_METAL"],
-  "NAUKRI": ["SENSEX"],
-  "NBCC": ["NIFTY_REALTY"],
-  "NESTLEIND": ["NIFTY_50", "NIFTY_FMCG"],
-  "NHPC": ["NIFTY_ENERGY"],
-  "NMDC": ["NIFTY_METAL"],
-  "NTPC": ["NIFTY_50", "NIFTY_ENERGY"],
-  "NUVAMA": ["NIFTY_FIN_SERVICE"],
-  "NYKAA": ["NIFTY_FMCG"],
-  "OBEROIRLTY": ["NIFTY_REALTY"],
-  "OFSS": ["NIFTY_IT"],
-  "OIL": ["NIFTY_ENERGY"],
-  "ONGC": ["NIFTY_50", "NIFTY_ENERGY"],
-  "PAGEIND": ["NIFTY_MID_SELECT"],
-  "PATANJALI": ["NIFTY_FMCG"],
-  "PAYTM": ["NIFTY_FIN_SERVICE"],
-  "PERSISTENT": ["NIFTY_IT", "NIFTY_MID_SELECT"],
-  "PETRONET": ["NIFTY_ENERGY"],
-  "PFC": ["NIFTY_FIN_SERVICE"],
-  "PGEL": ["SENSEX"],
-  "PHOENIXLTD": ["NIFTY_REALTY"],
-  "PIDILITIND": ["SENSEX"],
-  "PIIND": ["NIFTY_MID_SELECT"],
-  "PNB": ["NIFTY_BANK", "NIFTY_PSU_BANK"],
-  "PNBHOUSING": ["NIFTY_FIN_SERVICE"],
-  "POLICYBZR": ["NIFTY_FIN_SERVICE"],
-  "POLYCAB": ["NIFTY_MID_SELECT"],
-  "POWERGRID": ["NIFTY_50", "NIFTY_ENERGY"],
-  "POWERINDIA": ["NIFTY_ENERGY"],
-  "PPLPHARMA": ["NIFTY_PHARMA"],
-  "PREMIERENE": ["NIFTY_ENERGY"],
-  "PRESTIGE": ["NIFTY_REALTY"],
-  "RADICO": ["NIFTY_FMCG"],
-  "RBLBANK": ["NIFTY_PVT_BANK"],
-  "RECLTD": ["NIFTY_FIN_SERVICE"],
-  "RELIANCE": ["NIFTY_50", "NIFTY_ENERGY"],
-  "RVNL": ["NIFTY_MID_SELECT"],
-  "SAIL": ["NIFTY_METAL"],
-  "SAMMAANCAP": ["NIFTY_FIN_SERVICE"],
-  "SBICARD": ["NIFTY_FIN_SERVICE"],
-  "SBILIFE": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "SBIN": ["NIFTY_50", "NIFTY_BANK", "NIFTY_FIN_SERVICE"],
-  "SHREECEM": ["NIFTY_CEMENT"],
-  "SHRIRAMFIN": ["NIFTY_50", "NIFTY_FIN_SERVICE"],
-  "SIEMENS": ["SENSEX"],
-  "SOLARINDS": ["NIFTY_ENERGY"],
-  "SONACOMS": ["NIFTY_AUTO"],
-  "SRF": ["SENSEX"],
-  "SUNPHARMA": ["NIFTY_50", "NIFTY_PHARMA"],
-  "SUPREMEIND": ["NIFTY_FMCG"],
-  "SUZLON": ["NIFTY_ENERGY"],
-  "SWIGGY": ["NIFTY_FMCG"],
-  "SYNGENE": ["SENSEX"],
-  "TATACONSUM": ["NIFTY_50", "NIFTY_FMCG"],
-  "TATAELXSI": ["NIFTY_IT"],
-  "TATAPOWER": ["NIFTY_ENERGY"],
-  "TATASTEEL": ["NIFTY_50", "NIFTY_METAL"],
-  "TATATECH": ["NIFTY_IT"],
-  "TCS": ["NIFTY_IT", "NIFTY_50"],
-  "TECHM": ["NIFTY_IT", "NIFTY_50"],
-  "TIINDIA": ["NIFTY_AUTO"],
-  "TITAN": ["NIFTY_50"],
-  "TMPV": ["NIFTY_AUTO", "NIFTY_50"],
-  "TORNTPHARM": ["NIFTY_PHARMA"],
-  "TORNTPOWER": ["NIFTY_ENERGY"],
-  "TRENT": ["NIFTY_50"],
-  "TVSMOTOR": ["NIFTY_AUTO"],
-  "ULTRACEMCO": ["NIFTY_50", "NIFTY_CEMENT"],
-  "UNIONBANK": ["NIFTY_PSU_BANK"],
-  "UNITDSPR": ["NIFTY_FMCG"],
-  "UNOMINDA": ["NIFTY_AUTO"],
-  "UPL": ["NIFTY_MID_SELECT"],
-  "VBL": ["NIFTY_FMCG"],
-  "VEDL": ["NIFTY_METAL"],
-  "VMM": ["NIFTY_FMCG"],
-  "VOLTAS": ["NIFTY_MID_SELECT"],
-  "WAAREEENER": ["NIFTY_ENERGY"],
-  "WIPRO": ["NIFTY_IT", "NIFTY_50"],
-  "YESBANK": ["NIFTY_PVT_BANK"],
-  "ZYDUSLIFE": ["NIFTY_PHARMA"]
+  "ABB": [
+    "NIFTY_ENERGY"
+  ],
+  "ADANIENSOL": [
+    "NIFTY_ENERGY"
+  ],
+  "ADANIENT": [
+    "NIFTY_METAL",
+    "NIFTY_50"
+  ],
+  "ADANIGREEN": [
+    "NIFTY_ENERGY"
+  ],
+  "ADANIPORTS": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "ADANIPOWER": [
+    "NIFTY_ENERGY"
+  ],
+  "ALKEM": [
+    "NIFTY_PHARMA"
+  ],
+  "AMBUJACEM": [
+    "NIFTY_CEMENT"
+  ],
+  "APLAPOLLO": [
+    "NIFTY_METAL"
+  ],
+  "APOLLOHOSP": [
+    "NIFTY_50"
+  ],
+  "ASHOKLEY": [
+    "NIFTY_AUTO",
+    "NIFTY_MID_SELECT"
+  ],
+  "ASIANPAINT": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "AUBANK": [
+    "NIFTY_BANK",
+    "NIFTY_MID_SELECT"
+  ],
+  "AUROPHARMA": [
+    "NIFTY_PHARMA",
+    "NIFTY_MID_SELECT"
+  ],
+  "AXISBANK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "BAJAJ-AUTO": [
+    "NIFTY_AUTO",
+    "NIFTY_50"
+  ],
+  "BAJAJFINSV": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "BAJFINANCE": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "BANDHANBNK": [
+    "NIFTY_PVT_BANK"
+  ],
+  "BANKBARODA": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_BANK"
+  ],
+  "BANKINDIA": [
+    "NIFTY_PSU_BANK"
+  ],
+  "BDL": [
+    "NIFTY_ENERGY"
+  ],
+  "BEL": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "BHARATFORG": [
+    "NIFTY_AUTO",
+    "NIFTY_MID_SELECT"
+  ],
+  "BHARTIARTL": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "BHEL": [
+    "NIFTY_ENERGY",
+    "NIFTY_MID_SELECT"
+  ],
+  "BIOCON": [
+    "NIFTY_PHARMA"
+  ],
+  "BLUESTARCO": [
+    "NIFTY_ENERGY"
+  ],
+  "BOSCHLTD": [
+    "NIFTY_AUTO"
+  ],
+  "BPCL": [
+    "NIFTY_ENERGY"
+  ],
+  "BRITANNIA": [
+    "NIFTY_FMCG"
+  ],
+  "BSE": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50"
+  ],
+  "CAMS": [
+    "NIFTY_IT"
+  ],
+  "CANBK": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_BANK"
+  ],
+  "CGPOWER": [
+    "NIFTY_ENERGY"
+  ],
+  "CHOLAFIN": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "CIPLA": [
+    "NIFTY_PHARMA",
+    "NIFTY_50"
+  ],
+  "COALINDIA": [
+    "NIFTY_ENERGY",
+    "NIFTY_50"
+  ],
+  "COFORGE": [
+    "NIFTY_IT"
+  ],
+  "COLPAL": [
+    "NIFTY_FMCG"
+  ],
+  "DABUR": [
+    "NIFTY_FMCG"
+  ],
+  "DIVISLAB": [
+    "NIFTY_PHARMA"
+  ],
+  "DIXON": [
+    "NIFTY_MID_SELECT"
+  ],
+  "DLF": [
+    "NIFTY_REALTY"
+  ],
+  "DMART": [
+    "NIFTY_FMCG"
+  ],
+  "DRREDDY": [
+    "NIFTY_PHARMA",
+    "NIFTY_50"
+  ],
+  "EICHERMOT": [
+    "NIFTY_AUTO",
+    "NIFTY_50"
+  ],
+  "ETERNAL": [
+    "NIFTY_FMCG",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "FEDERALBNK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_MID_SELECT"
+  ],
+  "FORCEMOT": [
+    "NIFTY_AUTO"
+  ],
+  "FORTIS": [
+    "NIFTY_PHARMA"
+  ],
+  "GAIL": [
+    "NIFTY_ENERGY"
+  ],
+  "GLENMARK": [
+    "NIFTY_PHARMA"
+  ],
+  "GMRAIRPORT": [
+    "NIFTY_ENERGY"
+  ],
+  "GODFRYPHLP": [
+    "NIFTY_FMCG"
+  ],
+  "GODREJCP": [
+    "NIFTY_FMCG"
+  ],
+  "GODREJPROP": [
+    "NIFTY_REALTY"
+  ],
+  "GRASIM": [
+    "NIFTY_50"
+  ],
+  "GVT&D": [
+    "NIFTY_ENERGY",
+    "NIFTY_MID_SELECT"
+  ],
+  "HCLTECH": [
+    "NIFTY_IT",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "HDFCBANK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "HDFCLIFE": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50"
+  ],
+  "HEROMOTOCO": [
+    "NIFTY_AUTO",
+    "NIFTY_MID_SELECT"
+  ],
+  "HINDALCO": [
+    "NIFTY_METAL",
+    "NIFTY_50"
+  ],
+  "HINDPETRO": [
+    "NIFTY_ENERGY"
+  ],
+  "HINDUNILVR": [
+    "NIFTY_FMCG",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "HINDZINC": [
+    "NIFTY_METAL"
+  ],
+  "HYUNDAI": [
+    "NIFTY_AUTO"
+  ],
+  "ICICIBANK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "ICICIGI": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "IDFCFIRSTB": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK"
+  ],
+  "INDHOTEL": [
+    "NIFTY_MID_SELECT"
+  ],
+  "INDIANB": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_MID_SELECT"
+  ],
+  "INDIGO": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "INDUSINDBK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_MID_SELECT"
+  ],
+  "INDUSTOWER": [
+    "NIFTY_MID_SELECT"
+  ],
+  "INFY": [
+    "NIFTY_IT",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "INOXWIND": [
+    "NIFTY_ENERGY"
+  ],
+  "IOC": [
+    "NIFTY_ENERGY"
+  ],
+  "IREDA": [
+    "NIFTY_ENERGY"
+  ],
+  "ITC": [
+    "NIFTY_FMCG",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "JINDALSTEL": [
+    "NIFTY_METAL"
+  ],
+  "JIOFIN": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50"
+  ],
+  "JSWENERGY": [
+    "NIFTY_ENERGY"
+  ],
+  "JSWSTEEL": [
+    "NIFTY_METAL",
+    "NIFTY_50"
+  ],
+  "KALYANKJIL": [
+    "NIFTY_FMCG"
+  ],
+  "KAYNES": [
+    "NIFTY_IT"
+  ],
+  "KOTAKBANK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "KPITTECH": [
+    "NIFTY_IT"
+  ],
+  "LAURUSLABS": [
+    "NIFTY_PHARMA"
+  ],
+  "LICHSGFIN": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "LICI": [
+    "NIFTY_MID_SELECT"
+  ],
+  "LODHA": [
+    "NIFTY_REALTY"
+  ],
+  "LT": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "LTM": [
+    "NIFTY_IT"
+  ],
+  "LUPIN": [
+    "NIFTY_PHARMA",
+    "NIFTY_MID_SELECT"
+  ],
+  "M&M": [
+    "NIFTY_AUTO",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "MANKIND": [
+    "NIFTY_PHARMA"
+  ],
+  "MARICO": [
+    "NIFTY_FMCG",
+    "NIFTY_MID_SELECT"
+  ],
+  "MARUTI": [
+    "NIFTY_AUTO",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "MAXHEALTH": [
+    "NIFTY_50"
+  ],
+  "MAZDOCK": [
+    "NIFTY_ENERGY"
+  ],
+  "MCX": [
+    "NIFTY_MID_SELECT"
+  ],
+  "MFSL": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "MOTHERSON": [
+    "NIFTY_AUTO"
+  ],
+  "MPHASIS": [
+    "NIFTY_IT"
+  ],
+  "MUTHOOTFIN": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "NATIONALUM": [
+    "NIFTY_METAL"
+  ],
+  "NAUKRI": [
+    "NIFTY_IT",
+    "NIFTY_MID_SELECT"
+  ],
+  "NBCC": [
+    "NIFTY_REALTY"
+  ],
+  "NESTLEIND": [
+    "NIFTY_FMCG",
+    "NIFTY_50"
+  ],
+  "NHPC": [
+    "NIFTY_ENERGY"
+  ],
+  "NMDC": [
+    "NIFTY_METAL"
+  ],
+  "NTPC": [
+    "NIFTY_ENERGY",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "NYKAA": [
+    "NIFTY_FMCG"
+  ],
+  "OBEROIRLTY": [
+    "NIFTY_REALTY"
+  ],
+  "OFSS": [
+    "NIFTY_IT"
+  ],
+  "OIL": [
+    "NIFTY_ENERGY"
+  ],
+  "ONGC": [
+    "NIFTY_ENERGY",
+    "NIFTY_50"
+  ],
+  "PATANJALI": [
+    "NIFTY_FMCG"
+  ],
+  "PAYTM": [
+    "NIFTY_MID_SELECT"
+  ],
+  "PERSISTENT": [
+    "NIFTY_IT",
+    "NIFTY_MID_SELECT"
+  ],
+  "PETRONET": [
+    "NIFTY_ENERGY"
+  ],
+  "PFC": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "PHOENIXLTD": [
+    "NIFTY_REALTY"
+  ],
+  "PNB": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_BANK"
+  ],
+  "POLICYBZR": [
+    "NIFTY_MID_SELECT"
+  ],
+  "POWERGRID": [
+    "NIFTY_ENERGY",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "POWERINDIA": [
+    "NIFTY_ENERGY"
+  ],
+  "PREMIERENE": [
+    "NIFTY_ENERGY"
+  ],
+  "PRESTIGE": [
+    "NIFTY_REALTY"
+  ],
+  "RADICO": [
+    "NIFTY_FMCG"
+  ],
+  "RBLBANK": [
+    "NIFTY_PVT_BANK"
+  ],
+  "RECLTD": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "RELIANCE": [
+    "NIFTY_ENERGY",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "SAIL": [
+    "NIFTY_METAL"
+  ],
+  "SBICARD": [
+    "NIFTY_FIN_SERVICE"
+  ],
+  "SBILIFE": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50"
+  ],
+  "SBIN": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_BANK",
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "SHREECEM": [
+    "NIFTY_CEMENT"
+  ],
+  "SHRIRAMFIN": [
+    "NIFTY_FIN_SERVICE",
+    "NIFTY_50"
+  ],
+  "SIEMENS": [
+    "NIFTY_ENERGY"
+  ],
+  "SOLARINDS": [
+    "NIFTY_ENERGY"
+  ],
+  "SONACOMS": [
+    "NIFTY_AUTO"
+  ],
+  "SRF": [
+    "NIFTY_MID_SELECT"
+  ],
+  "SUNPHARMA": [
+    "NIFTY_PHARMA",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "SUPREMEIND": [
+    "NIFTY_FMCG"
+  ],
+  "SUZLON": [
+    "NIFTY_ENERGY",
+    "NIFTY_MID_SELECT"
+  ],
+  "SWIGGY": [
+    "NIFTY_FMCG",
+    "NIFTY_MID_SELECT"
+  ],
+  "TATACONSUM": [
+    "NIFTY_FMCG",
+    "NIFTY_50"
+  ],
+  "TATAELXSI": [
+    "NIFTY_IT"
+  ],
+  "TATAPOWER": [
+    "NIFTY_ENERGY"
+  ],
+  "TATASTEEL": [
+    "NIFTY_METAL",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "TCS": [
+    "NIFTY_IT",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "TECHM": [
+    "NIFTY_IT",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "TIINDIA": [
+    "NIFTY_AUTO"
+  ],
+  "TITAN": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "TMPV": [
+    "NIFTY_AUTO",
+    "NIFTY_50"
+  ],
+  "TORNTPHARM": [
+    "NIFTY_PHARMA"
+  ],
+  "TRENT": [
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "TVSMOTOR": [
+    "NIFTY_AUTO"
+  ],
+  "ULTRACEMCO": [
+    "NIFTY_CEMENT",
+    "NIFTY_50",
+    "SENSEX"
+  ],
+  "UNIONBANK": [
+    "NIFTY_PSU_BANK",
+    "NIFTY_BANK"
+  ],
+  "UNITDSPR": [
+    "NIFTY_FMCG"
+  ],
+  "UNOMINDA": [
+    "NIFTY_AUTO"
+  ],
+  "VBL": [
+    "NIFTY_FMCG"
+  ],
+  "VEDL": [
+    "NIFTY_METAL"
+  ],
+  "VMM": [
+    "NIFTY_FMCG"
+  ],
+  "WAAREEENER": [
+    "NIFTY_ENERGY"
+  ],
+  "WIPRO": [
+    "NIFTY_IT"
+  ],
+  "YESBANK": [
+    "NIFTY_PVT_BANK",
+    "NIFTY_BANK",
+    "NIFTY_MID_SELECT"
+  ],
+  "ZYDUSLIFE": [
+    "NIFTY_PHARMA"
+  ]
 }
