@@ -22,7 +22,7 @@ async function accessToken() {
   try { return await pending; } finally { pending = null; }
 }
 
-export async function fetchNiftyFeed(source: "nifty_oi_close" | "nifty_paper_signals", date: string): Promise<{ items?: Record<string, unknown>[] }> {
+export async function fetchNiftyFeed(source: "nifty_oi_close" | "nifty_paper_signals" | "nifty_h29_sniper", date: string): Promise<{ items?: Record<string, unknown>[] }> {
   const endpoint = process.env.PANTHER_SIGNALS_URL;
   if (!endpoint) throw new Error("Nifty feed is not configured");
   const url = new URL(endpoint);

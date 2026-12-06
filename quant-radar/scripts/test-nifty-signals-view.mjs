@@ -27,6 +27,7 @@ function harness(date,oi,historyBars=[],oiLoading=false,reportOverrides={}){
     if(name==='react/jsx-runtime')return {jsx,jsxs:jsx};
     if(name==='@/components/Controls')return {DatePicker:()=>null};
     if(name==='@/utils/backend')return {getTodayIstDate:()=>today};
+    if(name==='@/utils/sessionPolling')return {sessionPollingDelay:()=>60000};
     if(name==='../charts/LiveCandleChart')return {__esModule:true,default:chart};
     if(name==='../charts/useOIData')return {useOIData:()=>({data:oi,error:'',loading:oiLoading})};
     if(name.endsWith('.css'))return {};
