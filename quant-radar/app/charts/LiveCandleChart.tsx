@@ -23,6 +23,7 @@ import {
 import type { OIData } from "./oiTypes";
 import { subscribeCandles } from "@/utils/candleStream";
 import { FlowBandPrimitive, computeFlowBand, type FlowPoint } from './flowBand';
+import { SwingSupplyPrimitive, computeSwingSupply } from './swingSupply';
 import { useFlowData } from './useFlowData';
 import { istSessionDate } from '@/utils/sessionPolling';
 
@@ -54,9 +55,9 @@ type StreamMessage =
 
 type LinePoint = { time: UTCTimestamp; value: number };
 type ContextMenu = { x: number; y: number } | null;
-type IndicatorKey = "ema" | "supertrend" | "pdhPdl" | "pivots" | "flow";
+type IndicatorKey = "ema" | "supertrend" | "pdhPdl" | "pivots" | "supply" | "flow";
 type Indicators = Record<IndicatorKey, boolean>;
-const INDICATOR_LABELS: Record<IndicatorKey, string> = { ema: "EMA 9", supertrend: "ST 10,3", pdhPdl: "PDH/PDL", pivots: "P/R1/S1", flow: "Flow Band" };
+const INDICATOR_LABELS: Record<IndicatorKey, string> = { ema: "EMA 9", supertrend: "ST 10,3", pdhPdl: "PDH/PDL", pivots: "P/R1/S1", supply: "Supply/OB", flow: "Flow Band" };
 
 const IST_TIME_FORMATTER = new Intl.DateTimeFormat("en-IN", {
   timeZone: "Asia/Kolkata",
@@ -290,8 +291,9 @@ export default function LiveCandleChart({
   const recentRangeRef = useRef<{ from: number; to: number } | null>(null);
   const initialViewSetRef = useRef(false);
   const [contextMenu, setContextMenu] = useState<ContextMenu>(null);
-  const [indicators, setIndicators] = useState<Indicators>({ ema: false, supertrend: false, pdhPdl: false, pivots: false, flow: false });
-  const indicatorsRef = useRef<Indicators>({ ema: false, supertrend: false, pdhPdl: false, pivots: false, flow: false });
+  const [indicators, setIndicators] = useState<Indicators>({ ema: false, supertrend: false, pdhPdl: false, pivots: false, supply: false, flow: false });
+  const indicatorsRef = useRef<Indicators>({ ema: false, supertrend: false, pdhPdl: false, pivots: false, supply: false, flow: false });
+  const [supplyHud, setSupplyHud] = useState<{ clear: boolean; text: string } | null>(null);
   const [barRevision, setBarRevision] = useState(0);
   const requestedFlowDate = sessionDate ?? istSessionDate();
   const flowDate = useMemo(() => {
@@ -364,6 +366,8 @@ export default function LiveCandleChart({
     });
     const flowBand = new FlowBandPrimitive();
     candles.attachPrimitive(flowBand);
+    const swingSupply = new SwingSupplyPrimitive();
+    candles.attachPrimitive(swingSupply);
     flowRedrawRef.current = bars => flowBand.update(allowFlowBand && indicatorsRef.current.flow && timeframe !== '1D'
       ? computeFlowBand(bars, flowPointsRef.current, INTERVAL_SECONDS[timeframe], asOf ?? Date.now()/1000) : []);
     const volume = relativeVolume ? null : chart.addSeries(HistogramSeries, { priceFormat: { type: "volume" }, priceScaleId: "", lastValueVisible: symbol !== "NIFTY 50", priceLineVisible: symbol !== "NIFTY 50" });
@@ -471,6 +475,21 @@ export default function LiveCandleChart({
     indicatorRedrawRef.current = (bars) => {
       const enabled = indicatorsRef.current;
       flowRedrawRef.current(bars);
+      if (enabled.supply) {
+        const fullHistory = aggregateBars(filterChartSession([...barsRef.current.values()], sessionDate, false, false, asOf), timeframe);
+        const sup = computeSwingSupply(fullHistory, timeframe);
+        swingSupply.update(sup);
+        const lastClose = fullHistory.at(-1)?.close ?? 0;
+        if (sup.overheadRCount === 0) {
+          setSupplyHud({ clear: true, text: "Supply/OB · CLEAR (0 overhead R)" });
+        } else {
+          const dist = sup.nextRPrice != null && lastClose > 0 ? ` · next ₹${sup.nextRPrice.toFixed(1)} (+${(((sup.nextRPrice - lastClose) / lastClose) * 100).toFixed(1)}%)` : "";
+          setSupplyHud({ clear: false, text: `Supply/OB · ${sup.overheadRCount} overhead R${dist}` });
+        }
+      } else {
+        swingSupply.update({ levels: [], zones: [], overheadRCount: 0, nextRPrice: null, underlyingSCount: 0, nextSPrice: null });
+        setSupplyHud(null);
+      }
       if (enabled.ema) ema.setData(ema9(bars)); else ema.setData([]);
       if (enabled.supertrend) { const st = supertrend(bars); superBull.setData(st.bull); superBear.setData(st.bear); } else { superBull.setData([]); superBear.setData([]); }
       const levels = enabled.pdhPdl || enabled.pivots ? previousSessionLevels(bars) : null;
@@ -647,6 +666,7 @@ export default function LiveCandleChart({
         <button type="button" onClick={(event) => { event.stopPropagation(); zoom(1.45); }} className="px-2 py-1 hover:bg-white/10">−</button><button type="button" onClick={(event) => { event.stopPropagation(); resetView(); }} className="border-x px-2 py-1 font-mono text-[10px] hover:bg-white/10" style={{ borderColor: "var(--color-border)" }}>RESET</button><button type="button" onClick={(event) => { event.stopPropagation(); zoom(0.7); }} className="px-2 py-1 hover:bg-white/10">+</button>
       </div>
       <div className="absolute right-2 top-10 z-10 flex max-w-[95%] flex-wrap overflow-hidden rounded border font-mono text-[10px]" style={{ borderColor: "var(--color-border)", background: "rgba(11,18,32,.92)" }}>{(Object.keys(INDICATOR_LABELS) as IndicatorKey[]).filter(key => key !== 'flow' || allowFlowBand).map((key) => <button key={key} type="button" aria-pressed={indicators[key]} title={key === 'flow' ? 'Experimental · EMA9 ± ATR14; green/red option-pressure proxy. Grey means unavailable. Triangles mark closes crossing the preceding completed candle�s band edge.' : INDICATOR_LABELS[key]} onClick={(event) => { event.stopPropagation(); setIndicators((current) => ({ ...current, [key]: !current[key] })); }} className="border-l px-2 py-1 hover:bg-white/10 first:border-l-0" style={{ borderColor: "var(--color-border)", color: indicators[key] ? "#fbbf24" : "#94a3b8" }}>{INDICATOR_LABELS[key]}</button>)}</div>
+      {indicators.supply && supplyHud && <div className="pointer-events-none absolute left-2 top-9 z-10 rounded bg-slate-950/85 px-2 py-1 font-mono text-[10px]" style={{ color: supplyHud.clear ? "#4ade80" : "#fb7185" }} title="Unmitigated symmetric swing R/S (5m L=15) & unfilled OB/imbalance zones">{supplyHud.text}</div>}
       {allowFlowBand && indicators.flow && <div className="pointer-events-none absolute left-2 top-16 z-10 rounded bg-slate-950/80 px-2 py-1 font-mono text-[10px] text-slate-300" title="Experimental option-pressure overlay; not measured institutional buying or selling. Green bullish pressure · red bearish pressure · grey unavailable.">{flowLabel} · experimental</div>}
       {Object.keys(INDICATOR_LABELS).some((key) => indicators[key as IndicatorKey]) && <div className="pointer-events-none absolute left-2 top-2 z-10 rounded px-2 py-1 font-mono text-[10px]" style={{ color: "#cbd5e1", background: "rgba(11,18,32,.72)" }}>{(Object.keys(INDICATOR_LABELS) as IndicatorKey[]).filter((key) => indicators[key]).map((key) => INDICATOR_LABELS[key]).join(" · ")}</div>}
       {contextMenu && (

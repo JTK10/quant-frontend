@@ -721,6 +721,16 @@
   border: 1px solid rgba(56, 189, 248, 0.45);
   color: #7dd3fc;
 }
+.cs-pill.ob0 {
+  background: rgba(16, 185, 129, 0.28);
+  border: 1px solid rgba(52, 211, 153, 0.7);
+  color: #a7f3d0;
+}
+.cs-pill.ob-warn {
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(251, 113, 133, 0.35);
+  color: #fda4af;
+}
 
 .positive {
   color: #5ee0b3;

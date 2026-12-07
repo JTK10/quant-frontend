@@ -26,6 +26,7 @@ type SideFilters = {
   pullback: PullbackMode;
   hideStale: boolean;
   pdBroken: boolean;
+  noOb: boolean;
   sort: SortKey;
   descending: boolean;
 };
@@ -36,6 +37,7 @@ const defaultFilters: SideFilters = {
   pullback: 0,
   hideStale: false,
   pdBroken: false,
+  noOb: false,
   sort: "rfac",
   descending: true,
 };
@@ -213,6 +215,16 @@ export default function IntradayBoostClient({
     }));
   };
 
+  const toggleBothNoOb = () => {
+    setFilters((cur) => {
+      const next = !(cur.bull.noOb && cur.bear.noOb);
+      return {
+        bull: { ...cur.bull, noOb: next },
+        bear: { ...cur.bear, noOb: next },
+      };
+    });
+  };
+
   const setBothPullback = (mode: PullbackMode) => {
     setFilters((cur) => ({
       bull: { ...cur.bull, pullback: mode },
@@ -243,9 +255,9 @@ export default function IntradayBoostClient({
     const f = filters[side];
     const q = search.trim().toUpperCase();
     const sectorSet = selectedSector ? new Set(SECTOR_MEMBERS[selectedSector] || []) : null;
-    // When Clear-Sky (3D+ or 5D) or Pullback filter is active, evaluate across ALL active stocks so
+    // When Clear-Sky (3D+ or 5D), No-OB, or Pullback filter is active, evaluate across ALL active stocks so
     // gap-ups or triggered pullbacks aren't hidden by a tiny dip below 09:20 open.
-    const pool = f.clearSky > 0 || f.pullback > 0 ? board.all : source;
+    const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 ? board.all : source;
     const expectedDir = side === "bull" ? "BULL" : "BEAR";
     return pool
       .filter((r) => {
@@ -257,6 +269,12 @@ export default function IntradayBoostClient({
         const clearVal = side === "bull" ? r.clearBull : r.clearBear;
         if (f.clearSky === 3 && clearVal < 3) return false;
         if (f.clearSky === 5 && clearVal < 5) return false;
+        if (f.noOb) {
+          const obCnt = side === "bull" ? r.overheadR : r.underlyingS;
+          if (obCnt !== 0) return false;
+          if (side === "bull" && (r.move ?? 0) <= 0) return false;
+          if (side === "bear" && (r.move ?? 0) >= 0) return false;
+        }
         if (f.pdBroken && f.clearSky === 0 && r.pdhPdlBroken !== "YES") return false;
         const rf = r.rfac ?? 0;
         if (f.band === "GE1" && rf < 1.0) return false;
@@ -284,6 +302,8 @@ export default function IntradayBoostClient({
       b5: board.all.filter((r) => r.clearBull === 5).length,
       s3: board.all.filter((r) => r.clearBear >= 3).length,
       s5: board.all.filter((r) => r.clearBear === 5).length,
+      bOb: board.all.filter((r) => r.overheadR === 0 && (r.move ?? 0) > 0).length,
+      sOb: board.all.filter((r) => r.underlyingS === 0 && (r.move ?? 0) < 0).length,
     }),
     [board.all],
   );
@@ -345,6 +365,14 @@ export default function IntradayBoostClient({
                 onChange={(e) => updateFilter(side, { pdBroken: e.target.checked })}
               />
               {isBull ? "PDH" : "PDL"} broken
+            </label>
+            <label className="ib-check" title="Zero overhead 5m L=15 R/OB/15d supply (Bulls) or underlying support (Bears)">
+              <input
+                type="checkbox"
+                checked={f.noOb}
+                onChange={(e) => updateFilter(side, { noOb: e.target.checked })}
+              />
+              No OB
             </label>
             <select
               aria-label={`${side} Pullback filter`}
@@ -497,11 +525,35 @@ export default function IntradayBoostClient({
                               : `Cleared ${clearVal}-day Low (3D Low: ${fmt(lvls[2])} · 5D Low: ${fmt(lvls[3])})`
                             : undefined;
                           const broken = clearVal > 0 || r.pdhPdlBroken === "YES";
+                          const obCnt = isBull ? r.overheadR : r.underlyingS;
+                          const obPx = isBull ? r.nextRPrice : r.nextSPrice;
+                          const obDistPct =
+                            obCnt !== null && obCnt > 0 && obPx !== null && r.price !== null && r.price > 0
+                              ? ((obPx - r.price) / r.price) * 100
+                              : null;
+                          const obTip =
+                            obCnt === 0
+                              ? isBull
+                                ? "0 overhead 5m L=15 R / OB / 15d supply levels (Clear Sky)"
+                                : "0 underlying 5m L=15 S / OB / 15d support levels (Clear Sky)"
+                              : obCnt !== null && obCnt > 0
+                                ? `${obCnt} ${isBull ? "overhead R/OB" : "underlying S/OB"}${obPx !== null ? ` · next ₹${obPx.toFixed(1)}` : ""}${obDistPct !== null ? ` (${obDistPct > 0 ? "+" : ""}${obDistPct.toFixed(1)}%)` : ""}`
+                                : undefined;
                           return (
                             <>
                               <span className={`pd-pill ${broken ? "yes" : r.pdhPdlBroken === "NO" ? "no" : ""}`}>
                                 {broken ? "BRK" : r.pdhPdlBroken === "NO" ? "HOLD" : "—"}
                               </span>
+                              {obCnt === 0 && (
+                                <span className="cs-pill ob0" title={obTip}>
+                                  0-OB
+                                </span>
+                              )}
+                              {obCnt !== null && obCnt > 0 && obDistPct !== null && (
+                                <span className="cs-pill ob-warn" title={obTip}>
+                                  {obDistPct > 0 ? `+${obDistPct.toFixed(1)}% R` : `${obDistPct.toFixed(1)}% S`}
+                                </span>
+                              )}
                               {clearVal === 5 && (
                                 <span className="cs-pill d5" title={tip}>
                                   5D CLEAR
@@ -641,8 +693,16 @@ export default function IntradayBoostClient({
               >
                 Clear 5D
               </button>
+              <button
+                type="button"
+                className={`ib-cs-btn ${filters.bull.noOb && filters.bear.noOb ? "on" : ""}`}
+                onClick={toggleBothNoOb}
+                title="Shows stocks with ZERO overhead 5m L=15 R / OB / 15-day supply (Bulls) or zero underlying support (Bears)"
+              >
+                No OB (0 Supply)
+              </button>
               <span className="ib-cs-hint">
-                3D+: {clearCounts.b3}B / {clearCounts.s3}S · 5D: {clearCounts.b5}B / {clearCounts.s5}S
+                3D+: {clearCounts.b3}B / {clearCounts.s3}S · 5D: {clearCounts.b5}B / {clearCounts.s5}S · 0-OB: {clearCounts.bOb}B / {clearCounts.sOb}S
               </span>
             </div>
 

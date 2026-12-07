@@ -30,6 +30,10 @@ export type RfacStockRow = {
   pbCut: string;   // latest pullback IST timestamp (overwritten on PB2/PB3)
   pbHist: string[]; // full pullback IST timestamp history up to current cut
   pbDir: 'BULL' | 'BEAR' | '';
+  overheadR: number | null; // 0 = zero overhead 5m L=15 R/OB/15d supply
+  nextRPrice: number | null;
+  underlyingS: number | null; // 0 = zero underlying 5m L=15 S/OB/15d support
+  nextSPrice: number | null;
 };
 
 export type RfacSectorRow = {
@@ -132,6 +136,12 @@ export function buildRfacSectorScope(
       const pbCut = pbCount > 0 && typeof r.pb_cut === 'string' ? r.pb_cut : pbHist.at(-1) ?? '';
       const rawPbDir = typeof r.pb_dir === 'string' ? r.pb_dir.toUpperCase() : '';
       const pbDir: 'BULL' | 'BEAR' | '' = pbCount > 0 && (rawPbDir === 'BULL' || rawPbDir === 'BEAR') ? (rawPbDir as 'BULL' | 'BEAR') : '';
+      const rawObR = rfacNum(r.ob_r);
+      const rawObS = rfacNum(r.ob_s);
+      const overheadR = rawObR !== null && rawObR >= 0 ? Math.floor(rawObR) : null;
+      const underlyingS = rawObS !== null && rawObS >= 0 ? Math.floor(rawObS) : null;
+      const nextRPrice = rfacNum(r.ob_rp);
+      const nextSPrice = rfacNum(r.ob_sp);
 
       const next: RfacStockRow = {
         symbol,
@@ -161,6 +171,10 @@ export function buildRfacSectorScope(
         pbCut,
         pbHist,
         pbDir,
+        overheadR,
+        nextRPrice,
+        underlyingS,
+        nextSPrice,
       };
 
       const prev = rows.get(symbol);
