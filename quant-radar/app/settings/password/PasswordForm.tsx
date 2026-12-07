@@ -19,7 +19,7 @@ export default function PasswordForm({ ready }: { ready: boolean }) {
     } catch { setError("Connection interrupted. Try signing in with the new password before retrying."); }
     finally { setBusy(false); }
   }
-  return <div className="mx-auto w-full max-w-lg px-6 py-14"><Link href="/rusty" className="text-sm text-accent">← Back to dashboard</Link><div className="mt-7 rounded-2xl border border-border2 bg-surface p-7"><LockKeyhole className="text-accent mb-5" size={24} /><h1 className="text-2xl font-semibold text-text2">Change password</h1>
+  return <div className="mx-auto w-full max-w-lg px-6 py-14"><Link href="/intraday-boost" className="text-sm text-accent">← Back to dashboard</Link><div className="mt-7 rounded-2xl border border-border2 bg-surface p-7"><LockKeyhole className="text-accent mb-5" size={24} /><h1 className="text-2xl font-semibold text-text2">Change password</h1>
     {done ? <div className="mt-5"><p role="status" className="text-sm text-text">Password changed. All laptops have been signed out. Sign in again with your new password.</p><a href="/login" className="mt-6 block rounded-lg bg-accent px-4 py-3 text-center text-sm font-semibold text-white">Sign in again</a></div> : <><p className="mt-3 text-sm text-muted2">Changing your password signs out all laptops, including this one.</p>
       {!ready && <p role="status" className="mt-5 text-sm text-gold">Password changes will be available after the private database is connected.</p>}
       <form className="mt-6 space-y-5" onSubmit={submit}>

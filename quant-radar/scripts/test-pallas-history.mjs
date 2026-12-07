@@ -22,7 +22,7 @@ assert.equal(pallasAiPassLabel({...base,AI_Scored_At:'2026-10-06T14:00:01+05:30'
 const doc={source:'pallas',sig_date:'20261006',Doc_ID:'late',kind:'EVENT',available_at:base.Issued_At,signals:[base,{...base,Event_ID:'another'}]};
 assert.equal(foldPallas([doc],'2026-10-06',pallasAsOf('history','2026-10-06',null,now)).signals.length,2);
 assert.equal(foldPallas([doc],'2026-10-06',pallasAsOf('research','2026-10-06',null,now)).signals.length,0);
-assert.match(fs.readFileSync('app/page.tsx','utf8'),/redirect\("\/rusty"\)/);
+assert.match(fs.readFileSync('app/page.tsx','utf8'),/redirect\("\/intraday-boost"\)/);
 const ui=fs.readFileSync('app/pallas/PallasClient.tsx','utf8');
 assert.match(ui,/const recorded=\[\.\.\.all.values\(\)\];/);
 assert.match(ui,/type="date" aria-label="Historical session"/);

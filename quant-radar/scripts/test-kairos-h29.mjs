@@ -45,4 +45,10 @@ assert.ok(sigClient.includes("Manual Trade") && sigClient.includes("/api/h29-con
 const kClient = fs.readFileSync(path.join(root, "app", "kairos", "KairosClient.tsx"), "utf8");
 assert.ok(kClient.includes("Take Profit") && kClient.includes("Close All Positions") && kClient.includes("Kill Bot"), "KairosClient must expose Take Profit, Close All Positions, and Kill Bot buttons");
 
-console.log("PASS: test-kairos-h29.mjs (archive, Nov 16 ITC #1 PICK, Nov 23 NO TRADE, 60s live-only polling, nav link, manual/kill controls)");
+// 7. Verify normalizePantherSignals preserves H29 Signals & Kairos H29 fields
+const backendSrc = fs.readFileSync(path.join(root, "utils", "backend.ts"), "utf8");
+for (const field of ["vix_chg_open", "killed", "passing_count", "origin", "rfac", "rfac_rank", "oi_wall_pct", "oi_flow"]) {
+  assert.ok(backendSrc.includes(`${field}: row.${field}`), `normalizePantherSignals must preserve ${field}`);
+}
+
+console.log("PASS: test-kairos-h29.mjs (archive, Nov 16 ITC #1 PICK, Nov 23 NO TRADE, 60s live-only polling, nav link, manual/kill controls, backend field preservation)");

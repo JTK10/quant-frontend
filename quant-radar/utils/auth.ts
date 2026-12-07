@@ -38,12 +38,12 @@ export async function validSession(token: string | undefined, now = Date.now()) 
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 export function safeDestination(value: unknown) {
-  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\\\x00-\x20]/.test(value)) return "/rusty";
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//") || /[\\\x00-\x20]/.test(value)) return "/intraday-boost";
   try {
     const url = new URL(value, "https://private.invalid");
-    if (url.origin !== "https://private.invalid" || url.pathname === "/login" || url.pathname.startsWith("/api/")) return "/rusty";
+    if (url.origin !== "https://private.invalid" || url.pathname === "/login" || url.pathname.startsWith("/api/")) return "/intraday-boost";
     return url.pathname + url.search;
-  } catch { return "/rusty"; }
+  } catch { return "/intraday-boost"; }
 }
 export function sameOrigin(request: Request) {
   const origin = request.headers.get("origin"), host = request.headers.get("host");

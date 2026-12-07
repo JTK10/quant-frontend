@@ -33,7 +33,7 @@ assert.equal((await request('/api/radar',{headers:{Cookie:forged}})).status,401)
 const logout = await request('/api/auth/logout',{method:'POST',headers:{Cookie:cookie,Origin:base}});
 assert.equal(logout.status,303); assert.match(logout.headers.get('set-cookie'),/Max-Age=0/i);
 const externalNext = await login(password,'//foreign.invalid');
-assert.equal((await externalNext.json()).next,'/rusty');
+assert.equal((await externalNext.json()).next,'/intraday-boost');
 for(let i=0;i<5;i++) assert.equal((await login('wrong')).status,401);
 assert.equal((await login('wrong')).status,429);
 console.log('PASS: all 15 API routes blocked anonymously; login/origin/cookie/tamper/logout/redirect/backoff checks; authenticated Rusty and API data load. No secrets printed.');

@@ -896,6 +896,18 @@ export type PantherRow = {
   slip_pct?: any;
   ref_prem?: any;
   held_min?: any;
+  // Kairos H29 v2 + H29 Signals fields
+  vix_chg_open?: any;
+  killed?: any;
+  passing_count?: any;
+  origin?: any;
+  rfac?: any;
+  rfac_rank?: any;
+  h29_score?: any;
+  bars_past_pd?: any;
+  pb_vs_pd_pct?: any;
+  oi_wall_pct?: any;
+  oi_flow?: any;
 };
 
 export function normalizePantherSignals(payload: unknown): PantherRow[] {
@@ -1015,6 +1027,18 @@ export function normalizePantherSignals(payload: unknown): PantherRow[] {
       breaker_hit: row.breaker_hit,
       daily_loss_cap: row.daily_loss_cap,
       shadow_cash_pd: row.shadow_cash_pd,
+      // Kairos H29 v2 + H29 Signals fields (preserve VIX, kill state, manual origin & R.Fac rank)
+      vix_chg_open: row.vix_chg_open,
+      killed: row.killed,
+      passing_count: row.passing_count,
+      origin: row.origin,
+      rfac: row.rfac,
+      rfac_rank: row.rfac_rank,
+      h29_score: row.h29_score,
+      bars_past_pd: row.bars_past_pd,
+      pb_vs_pd_pct: row.pb_vs_pd_pct,
+      oi_wall_pct: row.oi_wall_pct,
+      oi_flow: row.oi_flow,
       // Rusty paper bot: preserve native OI and confirmation evidence.
       signal_source: row.signal_source,
       entry_policy: row.entry_policy,
