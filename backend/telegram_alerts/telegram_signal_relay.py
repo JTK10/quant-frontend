@@ -1,17 +1,16 @@
-"""Notifications only: fresh confirmed Pallas AI>70 and Kairos2 ENTRY/EXIT.
+"""Notifications only: fresh H29 Signals, Kairos H29 Entry, and Nifty H29 Sniper Signal.
 
-Reads existing exports/ORDS; never writes scanner files or calls a broker.
-Existing VM1 Kairos and morning health senders remain separate.
+Reads VM2 local atomic state files written by ocelot.service (kairos_h29_data and
+nifty_h29_data). Zero broker calls, zero ORDS polling, idempotent persist-before-send.
+Legacy Pallas, Kairos 2.0, and Rusty CE OI Sharp Drop alerts are disabled.
 """
 import argparse
-import base64
 import json
 import math
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -19,28 +18,30 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo('Asia/Kolkata')
 ROOT = Path(os.environ.get('TELEGRAM_RELAY_ROOT', '/home/ubuntu/telegram-signals'))
-PALLAS = Path('/home/ubuntu/pallas')
-MAX_AGE = 300
+KAIROS_H29_DIR = Path(os.environ.get('KAIROS_H29_DATA_DIR', '/home/ubuntu/ocelot/kairos_h29_data'))
+NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/nifty_h29_data'))
+MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
+HM_RE = re.compile(r'^(?:09|1[0-5]):[0-5][0-9]$')
 
 
-def epoch(value):
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    iso = str(value).replace('Z', '+00:00')
-    iso = re.sub(r'\.(\d+)(?=[+-]\d{2}:?\d{2}$)', lambda m: '.'+(m[1]+'000000')[:6], iso)
-    parsed = datetime.fromisoformat(iso)
-    if parsed.tzinfo is None:
-        raise ValueError('Timestamp requires timezone')
-    return parsed.timestamp()
+def is_num(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
 def day(now):
     return datetime.fromtimestamp(now, IST).date().isoformat()
 
 
+def cut_epoch(day_iso, hm_str):
+    hm = str(hm_str or '').strip()[:5]
+    if not HM_RE.fullmatch(hm):
+        return None
+    return datetime.fromisoformat(f'{day_iso}T{hm}:00').replace(tzinfo=IST).timestamp()
+
+
 def save(path, data):
     temp = path.with_suffix('.tmp')
-    with temp.open('w') as f:
+    with temp.open('w', encoding='utf-8') as f:
         os.chmod(temp, 0o600)
         json.dump(data, f, allow_nan=False)
         f.flush()
@@ -56,194 +57,329 @@ def bounded_json(req):
         return json.loads(data)
 
 
-def pallas_alert(event, now, enabled_at):
-    try:
-        issued = epoch(event['Issued_At'])
-        score = event['AI_Score']
-        if (event['Event_Type'] != 'CONFIRMED_CLOSE' or event['Confirmation_Status'] != 'CONFIRMED'
-                or event.get('Recovered') is not False or event.get('AI_Status') != 'SCORED'
-                or isinstance(score, bool) or not isinstance(score, (float, int))
-                or not math.isfinite(score) or not .70 < score <= 1
-                or event['Date'] != day(now) or day(issued) != day(now)
-                or not enabled_at <= issued <= now or now-issued > MAX_AGE):
-            return None
-        clock = datetime.fromtimestamp(issued, IST).strftime('%H:%M:%S')
-        message = (f"PALLAS · {event['Side']} · AI {score*100:.1f}%\n"
-                   f"{event['Symbol']} {event['Selected_Strike']} · {event['Expiry']}\n"
-                   f"Confirmed {clock} IST · Spot {event['Breakout_Spot']}\n"
-                   f"Reference premium ₹{event['Reference_Premium']} (not a fill)\n"
-                   "https://quant-radar-ai.vercel.app/pallas")
-        return {'id':'pallas|'+event['Event_ID'], 'issued':issued, 'text':message}
-    except (KeyError, TypeError, ValueError, OverflowError):
+def read_state_file(path, limit=500_000):
+    if not path.exists():
         return None
+    if path.stat().st_size > limit:
+        raise ValueError(f'State file exceeds size bound: {path.name}')
+    return json.loads(path.read_text(encoding='utf-8'))
 
 
-def kairos_alert(doc, now, enabled_at):
-    try:
-        issued = epoch(doc['ts'])
-        kind = doc.get('event', doc.get('kind'))
-        if (doc.get('source') != 'kairos2' or kind not in ('ENTRY','EXIT')
-                or doc.get('mode') != 'paper' or doc.get('sig_date') != day(now).replace('-','')
-                or day(issued) != day(now) or not enabled_at <= issued <= now or now-issued > MAX_AGE):
-            return None
-        title = 'PAPER BUY' if kind == 'ENTRY' else 'PAPER EXIT'
-        message = f"KAIROS 2.0 · {title}\n{doc['name']}\n{doc['time']} IST · ₹{doc['entry']} · Qty {doc['quantity']} ({doc['lots']} lots)"
-        if kind == 'ENTRY':
-            score = doc.get('ai_score')
-            if isinstance(score,(int,float)) and not isinstance(score,bool) and math.isfinite(score):
-                message += f"\nAI {score*100:.1f}%"
-            message += f" · Stop ₹{doc.get('stop_premium','—')}"
-        else:
-            message += f"\n{str(doc.get('reason','')).replace('_',' ')} · Gross P&L ₹{doc.get('pnl','—')}"
-        message += '\nhttps://quant-radar-ai.vercel.app/kairos'
-        return {'id':'kairos2|'+doc['Doc_ID'], 'issued':issued, 'text':message}
-    except (KeyError,TypeError,ValueError,OverflowError):
-        return None
+def h29_signals_alerts(state_doc, now, enabled_at):
+    """Alert once per passing H29 Signals stock/side on today's session."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    signals = state_doc.get('signals')
+    if not isinstance(signals, list):
+        return []
+
+    alerts = []
+    for sig in signals[:100]:
+        if not isinstance(sig, dict):
+            continue
+        sym = str(sig.get('sym') or '').strip().upper()
+        side = str(sig.get('side') or '').strip().upper()
+        cut = str(sig.get('cut') or '').strip()[:5]
+        if not sym or side not in ('BULL', 'BEAR'):
+            continue
+        issued = cut_epoch(today, cut)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        pb_num = sig.get('pb_num')
+        pb_tag = f'PB{int(pb_num)}' if is_num(pb_num) else 'PB'
+        spot = sig.get('signal_spot')
+        rfac = sig.get('rfac')
+        rk = sig.get('rfac_rank')
+        score = sig.get('h29_score')
+        ow = sig.get('oi_wall_pct')
+        of = sig.get('oi_flow')
+        strike = sig.get('strike')
+        opt_ltp = sig.get('opt_ltp')
+        leg = 'CE' if side == 'BULL' else 'PE'
+
+        line1 = f"H29 SIGNAL · {side} ({pb_tag})"
+        line2 = f"{sym} · {cut} IST" + (f" · Spot ₹{float(spot):,.2f}" if is_num(spot) else "")
+        parts3 = []
+        if is_num(rfac):
+            parts3.append(f"R.Fac {float(rfac):.2f}" + (f" (#{int(rk)})" if is_num(rk) else ""))
+        if is_num(score):
+            parts3.append(f"Score {float(score):.2f}")
+        if is_num(ow):
+            parts3.append(f"OI Wall {float(ow):.2f}%")
+        if is_num(of):
+            parts3.append(f"Flow {float(of):+.1f}")
+        lines = [line1, line2]
+        if parts3:
+            lines.append(" · ".join(parts3))
+        if is_num(strike):
+            k_str = str(int(strike)) if float(strike).is_integer() else f"{float(strike):g}"
+            opt_line = f"Option {k_str} {leg}" + (f" · LTP ₹{float(opt_ltp):.2f}" if is_num(opt_ltp) else "")
+            lines.append(opt_line)
+        lines.append("https://quant-radar-ai.vercel.app/h29-signals")
+        alerts.append({'id': f'h29sig|{today}|{sym}|{side}', 'issued': issued, 'text': "\n".join(lines)})
+    return alerts
 
 
-def rusty_alerts(doc, now, enabled_at):
-    """Only the existing published Rusty classification; once per stock/session."""
-    try:
-        issued=epoch(doc['ts']);cut=doc['cut']
-        if (doc.get('source')!='rusty' or doc.get('sig_date')!=day(now).replace('-','')
-                or day(issued)!=day(now) or not enabled_at<=issued<=now or now-issued>MAX_AGE
-                or not re.fullmatch(r'(?:09|1[0-5]):[0-5][0-9]',cut)):
-            return []
-        cut_at=datetime.fromisoformat(day(now)+'T'+cut).replace(tzinfo=IST).timestamp()
-        if not 0<=now-cut_at<=600:return []
-        rows=doc.get('bull',[])
-        if not isinstance(rows,list) or len(rows)>1000:return []
-        alerts=[]
-        def number(value):
-            return f'{value:+.2f}%' if isinstance(value,(int,float)) and not isinstance(value,bool) and math.isfinite(value) else 'Unavailable'
-        for row in rows:
-            if not isinstance(row,dict) or row.get('flow_type')!='CE_OI_SHARP_DROP' or row.get('flow_label')!='CE OI Sharp Drop':continue
-            symbol=row.get('s');ce=row.get('ce_pct');move=row.get('mv')
-            if not isinstance(symbol,str) or not re.fullmatch(r'[A-Z0-9&_.-]{1,40}',symbol):continue
-            if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) for v in (ce,move)) or ce>-5 or move<1:continue
-            broken='Yes' if row.get('oi_broken') is True else 'No' if row.get('oi_broken') is False else 'Unavailable'
-            text=(f"RUSTY · CE OI Sharp Drop\n{symbol} · {cut} IST\n"
-                  f"Move {number(move)} · CE {number(ce)} · PE {number(row.get('pe_pct'))}\n"
-                  f"OI broken: {broken} · Time: {str(row.get('oi_break_time') or 'Unavailable')[:30]}\n"
-                  "OI changes are from the opening baseline.\nhttps://quant-radar-ai.vercel.app/rusty")
-            alerts.append(dict(id='rusty-sharp|'+day(now)+'|'+symbol,issued=issued,text=text))
-        return alerts
-    except (KeyError,ValueError,TypeError,OverflowError):return []
+def kairos_h29_entry_alerts(state_doc, now, enabled_at):
+    """Alert once per Kairos H29 option ENTRY (auto or manual); no EXIT/SKIP/MTM alerts."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    positions = state_doc.get('positions')
+    if not isinstance(positions, list):
+        return []
+
+    alerts = []
+    for pos in positions[:50]:
+        if not isinstance(pos, dict):
+            continue
+        sig_id = str(pos.get('signal_id') or '').strip()
+        sym = str(pos.get('symbol') or '').strip().upper()
+        side = str(pos.get('side') or '').strip().upper()
+        entry_cut = str(pos.get('entry_cut') or '').strip()[:5]
+        if not sig_id or not sym or side not in ('BULL', 'BEAR'):
+            continue
+        issued = cut_epoch(today, entry_cut)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        origin = str(pos.get('origin') or 'auto').upper()
+        contract = str(pos.get('contract_name') or f"{sym} {pos.get('strike', '')} {pos.get('leg', '')}").strip()
+        stype = str(pos.get('strike_type') or 'ATM').upper()
+        fill = pos.get('entry_fill')
+        qty = pos.get('quantity')
+        lots = pos.get('lots')
+        cap = pos.get('capital_used')
+        spot = pos.get('entry_spot')
+        score = pos.get('h29_score')
+        rfac = pos.get('rfac')
+        rk = pos.get('rfac_rank')
+
+        lines = [
+            f"KAIROS H29 · ENTRY ({origin})",
+            f"{contract} ({stype}) · {entry_cut} IST",
+        ]
+        fill_parts = []
+        if is_num(fill):
+            fill_parts.append(f"Fill ₹{float(fill):.2f}")
+        if is_num(qty) and is_num(lots):
+            fill_parts.append(f"Qty {int(qty)} ({int(lots)} lot{'s' if int(lots) != 1 else ''})")
+        if is_num(cap):
+            fill_parts.append(f"Cap ₹{float(cap):,.0f}")
+        if fill_parts:
+            lines.append(" · ".join(fill_parts))
+        meta_parts = []
+        if is_num(spot):
+            meta_parts.append(f"Spot ₹{float(spot):,.2f}")
+        if is_num(score):
+            meta_parts.append(f"Score {float(score):.2f}")
+        if is_num(rfac):
+            meta_parts.append(f"R.Fac {float(rfac):.2f}" + (f" (#{int(rk)})" if is_num(rk) else ""))
+        if meta_parts:
+            lines.append(" · ".join(meta_parts))
+        lines.append("https://quant-radar-ai.vercel.app/kairos")
+        alerts.append({'id': f'h29entry|{today}|{sig_id}', 'issued': issued, 'text': "\n".join(lines)})
+    return alerts
+
+
+def nifty_h29_alerts(state_doc, now, enabled_at):
+    """Alert once per Nifty H29 Sniper signal on today's session."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    signals = state_doc.get('signals')
+    if not isinstance(signals, list):
+        return []
+
+    alerts = []
+    for sig in signals[:50]:
+        if not isinstance(sig, dict):
+            continue
+        side = str(sig.get('side') or '').strip().upper()
+        entry_hm = str(sig.get('entry_time') or sig.get('time') or '').strip()[:5]
+        if side not in ('BULL', 'BEAR'):
+            continue
+        issued = cut_epoch(today, entry_hm)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        entry = sig.get('entry')
+        target = sig.get('target')
+        stop = sig.get('stop')
+        lead = sig.get('lead')
+        n50_ret = sig.get('n50_ret')
+        breadth = sig.get('breadth')
+
+        lines = [
+            f"NIFTY H29 SNIPER · {side}",
+            f"{entry_hm} IST" + (f" · Entry {float(entry):,.2f}" if is_num(entry) else ""),
+        ]
+        lvl_parts = []
+        if is_num(target):
+            lvl_parts.append(f"Target {float(target):,.2f} (+0.20%)")
+        if is_num(stop):
+            lvl_parts.append(f"Close SL {float(stop):,.2f} (-0.25%)")
+        if lvl_parts:
+            lines.append(" · ".join(lvl_parts))
+        ctx_parts = []
+        if is_num(lead):
+            ctx_parts.append(f"BNF Lead {float(lead):+.2f}%")
+        if is_num(n50_ret):
+            ctx_parts.append(f"N50 {float(n50_ret):+.2f}%")
+        if is_num(breadth):
+            ctx_parts.append(f"Breadth {float(breadth):.0f}%")
+        if ctx_parts:
+            lines.append(" · ".join(ctx_parts))
+        lines.append("https://quant-radar-ai.vercel.app/nifty-signals")
+        alerts.append({'id': f'niftyh29|{today}|{entry_hm}|{side}', 'issued': issued, 'text': "\n".join(lines)})
+    return alerts
 
 
 class Relay:
-    def __init__(self, persist=True):
-        if persist: ROOT.mkdir(parents=True, exist_ok=True)
-        self.path = ROOT/'state.json'
-        self.state = json.loads(self.path.read_text()) if self.path.exists() else {'enabled_at':time.time(),'date':day(time.time()),'seen':{}}
-        self.state.setdefault('rusty_enabled_at',time.time())
-        self.token, self.token_until = None, 0
-        self.cfg = json.loads(Path('/home/ubuntu/ocelot/ords.json').read_text())
-        if persist: save(self.path,self.state)
-
-    def kairos_docs(self, date):
-        if time.time() >= self.token_until:
-            basic = base64.b64encode((self.cfg['client_id']+':'+self.cfg['client_secret']).encode()).decode()
-            result = bounded_json(urllib.request.Request(self.cfg['base']+'/oauth/token',data=b'grant_type=client_credentials',headers={'Authorization':'Basic '+basic,'Content-Type':'application/x-www-form-urlencoded'}))
-            self.token, self.token_until = result['access_token'],time.time()+int(result.get('expires_in',3600))-60
-        query = urllib.parse.urlencode({'src':'kairos2','sig_date':date.replace('-','')})
-        result = bounded_json(urllib.request.Request(self.cfg['base']+self.cfg['path']+'?'+query,headers={'Authorization':'Bearer '+self.token}))
-        docs=[]
-        for row in result.get('items',[])[:5000]:
-            doc=row.get('doc',row)
-            if isinstance(doc,str): doc=json.loads(doc)
-            if isinstance(doc,dict): docs.append(doc)
-        if result.get('hasMore'):
-            raise ValueError('Incomplete ORDS page; notification scan skipped')
-        return docs
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR):
+        self.root = Path(root)
+        self.kairos_dir = Path(kairos_dir)
+        self.nifty_dir = Path(nifty_dir)
+        if persist:
+            self.root.mkdir(parents=True, exist_ok=True)
+        self.path = self.root / 'state.json'
+        now = time.time()
+        self.state = (
+            json.loads(self.path.read_text(encoding='utf-8'))
+            if self.path.exists()
+            else {'enabled_at': now, 'date': day(now), 'seen': {}}
+        )
+        self.state.setdefault('h29_enabled_at', now)
+        if persist:
+            save(self.path, self.state)
 
     def send(self, alert):
-        identifier=alert['id']
+        identifier = alert['id']
         if identifier in self.state['seen'] and self.state['seen'][identifier]['status'] != 'retry':
             return
-        previous=self.state['seen'].get(identifier,{})
-        if time.time()<previous.get('retry_at',0): return
-        # Persist before transmission. Telegram offers no idempotency key;
-        # ambiguous network outcomes are not replayed after restart.
-        self.state['seen'][identifier]={'status':'sending','issued':alert['issued']}
-        save(self.path,self.state)
-        payload=json.dumps({'chat_id':os.environ['TELEGRAM_CHAT_ID'],'text':alert['text'],'disable_web_page_preview':True}).encode()
-        req=urllib.request.Request('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/sendMessage',data=payload,headers={'Content-Type':'application/json'})
+        previous = self.state['seen'].get(identifier, {})
+        if time.time() < previous.get('retry_at', 0):
+            return
+        # Persist before transmission so ambiguous outcomes are never replayed.
+        self.state['seen'][identifier] = {'status': 'sending', 'issued': alert['issued']}
+        save(self.path, self.state)
+        payload = json.dumps({
+            'chat_id': os.environ['TELEGRAM_CHAT_ID'],
+            'text': alert['text'],
+            'disable_web_page_preview': True,
+        }).encode('utf-8')
+        req = urllib.request.Request(
+            'https://api.telegram.org/bot' + os.environ['TELEGRAM_BOT_TOKEN'] + '/sendMessage',
+            data=payload,
+            headers={'Content-Type': 'application/json'},
+        )
         try:
-            result=bounded_json(req)
-            self.state['seen'][identifier]['status']='sent' if result.get('ok') else 'rejected'
+            result = bounded_json(req)
+            self.state['seen'][identifier]['status'] = 'sent' if result.get('ok') else 'rejected'
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
                 retry_after = 60
                 try:
-                    body=json.loads(exc.read(16000))
-                    retry_after=max(1,min(300,int(body.get('parameters',{}).get('retry_after',60))))
-                except (TypeError,ValueError): pass
-                self.state['seen'][identifier].update(status='retry',retry_at=time.time()+retry_after)
+                    body = json.loads(exc.read(16000))
+                    retry_after = max(1, min(300, int(body.get('parameters', {}).get('retry_after', 60))))
+                except (TypeError, ValueError):
+                    pass
+                self.state['seen'][identifier].update(status='retry', retry_at=time.time() + retry_after)
             else:
-                self.state['seen'][identifier]['status']='rejected' if 400<=exc.code<500 else 'uncertain'
-            print('Telegram HTTP status:',exc.code,flush=True)
+                self.state['seen'][identifier]['status'] = 'rejected' if 400 <= exc.code < 500 else 'uncertain'
+            print('Telegram HTTP status:', exc.code, flush=True)
         except Exception as exc:
-            self.state['seen'][identifier]['status']='uncertain'
-            print('Telegram delivery uncertain:',type(exc).__name__,flush=True)
-        save(self.path,self.state)
+            self.state['seen'][identifier]['status'] = 'uncertain'
+            print('Telegram delivery uncertain:', type(exc).__name__, flush=True)
+        save(self.path, self.state)
 
-    def poll(self):
-        now=time.time()
-        if self.state['date'] != day(now):
-            self.state.update(date=day(now),seen={})
-        cutoff=self.state['enabled_at']
-        alerts=[]
-        for path in sorted((PALLAS/'events'/day(now)).glob('CONFIRMED_CLOSE_*.json'))[:300]:
-            try:
-                if path.stat().st_size>32000: raise ValueError('Event too large')
-                alert=pallas_alert(json.loads(path.read_text()),now,cutoff)
-                if alert: alerts.append(alert)
-            except (OSError,ValueError,TypeError): pass
-        rusty_error=None
+    def poll(self, now=None):
+        now = time.time() if now is None else float(now)
+        today = day(now)
+        if self.state.get('date') != today:
+            self.state.update(date=today, seen={})
+        cutoff = float(self.state.get('h29_enabled_at', self.state.get('enabled_at', now)))
+        alerts = []
+        errors = {}
+
+        # 1. H29 Signals + Kairos H29 Entry (from local kairos_h29_data/state_YYYY-MM-DD.json)
         try:
-            paths=sorted(Path('/home/ubuntu/lupus/input').glob(day(now).replace('-','')+'-????.json'))
-            if paths:
-                path=paths[-1]
-                if path.stat().st_size>500000:raise ValueError('Rusty snapshot exceeds budget')
-                alerts.extend(rusty_alerts(json.loads(path.read_text())['rusty'],now,self.state['rusty_enabled_at']))
-        except (OSError,ValueError,KeyError,TypeError) as exc:rusty_error=type(exc).__name__
-        error=None
-        try:
-            for doc in self.kairos_docs(day(now)):
-                alert=kairos_alert(doc,now,cutoff)
-                if alert: alerts.append(alert)
+            k_state = read_state_file(self.kairos_dir / f'state_{today}.json')
+            if k_state:
+                alerts.extend(h29_signals_alerts(k_state, now, cutoff))
+                alerts.extend(kairos_h29_entry_alerts(k_state, now, cutoff))
         except Exception as exc:
-            error=type(exc).__name__
-            if isinstance(exc,urllib.error.HTTPError) and exc.code==401: self.token_until=0
-        for alert in sorted(alerts,key=lambda a:(a['issued'],a['id'])):
+            errors['kairos_h29'] = type(exc).__name__
+
+        # 2. Nifty H29 Sniper Signal (from local nifty_h29_data/state_YYYY-MM-DD.json)
+        try:
+            n_state = read_state_file(self.nifty_dir / f'state_{today}.json')
+            if n_state:
+                alerts.extend(nifty_h29_alerts(n_state, now, cutoff))
+        except Exception as exc:
+            errors['nifty_h29'] = type(exc).__name__
+
+        for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
-        save(self.path,self.state)
-        save(ROOT/'health.json',{'date':day(now),'checked_at':datetime.fromtimestamp(now,IST).isoformat(),'status':'READY' if not error else 'ORDS_READ_ERROR','error':error,'rusty_error':rusty_error,'rusty_policy':'CE_OI_SHARP_DROP once per stock/day','pallas_threshold':'>0.70','seen':len(self.state['seen']),'delivery_statuses':{status:sum(x['status']==status for x in self.state['seen'].values()) for status in ('sent','uncertain','rejected','retry','sending')}})
+
+        save(self.path, self.state)
+        save(self.root / 'health.json', {
+            'date': today,
+            'checked_at': datetime.fromtimestamp(now, IST).isoformat(),
+            'status': 'READY' if not errors else 'READ_ERROR',
+            'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal',
+            'errors': errors or None,
+            'seen': len(self.state['seen']),
+            'delivery_statuses': {
+                s: sum(x['status'] == s for x in self.state['seen'].values())
+                for s in ('sent', 'uncertain', 'rejected', 'retry', 'sending')
+            },
+        })
 
 
 def main():
-    parser=argparse.ArgumentParser(); parser.add_argument('--probe',action='store_true'); args=parser.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--probe', action='store_true')
+    args = parser.parse_args()
     if not os.environ.get('TELEGRAM_BOT_TOKEN') or not os.environ.get('TELEGRAM_CHAT_ID'):
         raise RuntimeError('Telegram credentials unavailable')
-    relay=Relay(persist=not args.probe)
+    relay = Relay(persist=not args.probe)
     if args.probe:
-        result=bounded_json(urllib.request.Request('https://api.telegram.org/bot'+os.environ['TELEGRAM_BOT_TOKEN']+'/getMe'))
-        if not result.get('ok'): raise RuntimeError('Telegram bot unavailable')
-        relay.kairos_docs(day(time.time()))
-        print('Telegram bot and source-isolated Kairos2 read verified; no messages sent.'); return
+        result = bounded_json(urllib.request.Request('https://api.telegram.org/bot' + os.environ['TELEGRAM_BOT_TOKEN'] + '/getMe'))
+        if not result.get('ok'):
+            raise RuntimeError('Telegram bot unavailable')
+        if not relay.kairos_dir.exists() or not relay.nifty_dir.exists():
+            raise RuntimeError(f'Missing H29 data dirs: kairos={relay.kairos_dir.exists()} nifty={relay.nifty_dir.exists()}')
+        print('Telegram bot and H29 local state directories verified (ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal); no messages sent.')
+        return
     import fcntl
-    with (ROOT/'service.lock').open('a') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    with (relay.root / 'service.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         while True:
-            current=datetime.now(IST)
-            if current.weekday()<5 and '09:15'<=current.strftime('%H:%M')<='15:40':
-                try: relay.poll()
-                except Exception as exc: print('Relay error:',type(exc).__name__,flush=True)
-                time.sleep(20)
+            current = datetime.now(IST)
+            if current.weekday() < 5 and '09:15' <= current.strftime('%H:%M') <= '15:40':
+                try:
+                    relay.poll()
+                except Exception as exc:
+                    print('Relay error:', type(exc).__name__, flush=True)
+                time.sleep(15)
             else:
-                save(ROOT/'health.json',{'date':day(time.time()),'checked_at':current.isoformat(),'status':'STANDBY','pallas_threshold':'>0.70'})
-                time.sleep(20)
+                save(relay.root / 'health.json', {
+                    'date': day(time.time()),
+                    'checked_at': current.isoformat(),
+                    'status': 'STANDBY',
+                    'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal',
+                })
+                time.sleep(30)
 
 
-if __name__=='__main__': main()
+if __name__ == '__main__':
+    main()

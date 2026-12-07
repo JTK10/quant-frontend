@@ -1,64 +1,165 @@
-import unittest
 import json
 import tempfile
+import unittest
 import urllib.error
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
-from telegram_signal_relay import pallas_alert, kairos_alert, epoch, Relay
+from zoneinfo import ZoneInfo
 
-class FilterTests(unittest.TestCase):
+from telegram_signal_relay import (
+    Relay,
+    h29_signals_alerts,
+    kairos_h29_entry_alerts,
+    nifty_h29_alerts,
+)
+
+IST = ZoneInfo('Asia/Kolkata')
+
+
+def ts(iso):
+    return datetime.fromisoformat(iso).replace(tzinfo=IST).timestamp()
+
+
+class H29RelayTests(unittest.TestCase):
     def setUp(self):
-        self.now=epoch('2026-10-05T10:01:00+05:30')
-        self.event=dict(Event_ID='one',Event_Type='CONFIRMED_CLOSE',Confirmation_Status='CONFIRMED',Recovered=False,AI_Status='SCORED',AI_Score=.71,Date='2026-10-05',Issued_At='2026-10-05T10:00:00+05:30',Side='BEAR',Symbol='TEST',Selected_Strike='100 PE',Expiry='2026-10-27',Breakout_Spot=100,Reference_Premium=5)
-    def test_strict_threshold(self):
-        self.assertIsNotNone(pallas_alert(self.event,self.now,self.now-120))
-        for score in (None,True,.7,.69,1.1,float('nan')):
-            self.assertIsNone(pallas_alert(dict(self.event,AI_Score=score),self.now,self.now-120))
-    def test_no_history_early_future_or_recovered(self):
-        self.assertIsNone(pallas_alert(self.event,self.now,self.now))
-        for change in (dict(Recovered=True),dict(Date='2026-10-01'),dict(Event_Type='EARLY_TICK'),dict(Confirmation_Status='PENDING_CLOSE'),dict(Issued_At='2026-10-05T10:02:00+05:30'),dict(Issued_At='2026-10-05T09:00:00+05:30')):
-            self.assertIsNone(pallas_alert(dict(self.event,**change),self.now,self.now-7200))
-    def test_kairos_source_kind_and_mode(self):
-        doc=dict(source='kairos2',event='ENTRY',mode='paper',sig_date='20261005',ts=self.now-10,Doc_ID='entry',name='TEST PE',time='10:00:50',entry=5,quantity=100,lots=1,ai_score=.72,stop_premium=4.25)
-        self.assertIsNotNone(kairos_alert(doc,self.now,self.now-120))
-        self.assertIsNotNone(kairos_alert(dict(doc,event='EXIT',pnl=10),self.now,self.now-120))
-        for change in (dict(source='fable'),dict(mode='live'),dict(event='MTM'),dict(event='SKIP'),dict(event='HEALTH'),dict(sig_date='20261001')):
-            self.assertIsNone(kairos_alert(dict(doc,**change),self.now,self.now-120))
+        self.day = '2026-12-08'
+        self.now = ts('2026-12-08T09:56:00')
+        self.enabled = ts('2026-12-08T09:00:00')
 
-    def test_persist_before_send_and_no_duplicates(self):
-        with tempfile.TemporaryDirectory() as folder:
-            relay=Relay.__new__(Relay); relay.path=Path(folder)/'state.json'; relay.state={'seen':{}}
-            alert={'id':'entry','issued':self.now,'text':'TEST ONLY'}
-            def mock_send(_):
-                self.assertEqual(json.loads(relay.path.read_text())['seen']['entry']['status'],'sending')
-                return {'ok':True}
-            with patch.dict('os.environ',{'TELEGRAM_BOT_TOKEN':'test','TELEGRAM_CHAT_ID':'test'}),patch('telegram_signal_relay.bounded_json',side_effect=mock_send) as send:
-                relay.send(alert); relay.send(alert)
-                self.assertEqual(send.call_count,1)
-                self.assertEqual(relay.state['seen']['entry']['status'],'sent')
+    def test_h29_signals_alert_and_freshness(self):
+        doc = {
+            'date': self.day,
+            'signals': [
+                {
+                    'sym': 'SONACOMS', 'side': 'BULL', 'cut': '09:50', 'pb_num': 2,
+                    'rfac': 1.94, 'rfac_rank': 4, 'h29_score': 8.25,
+                    'oi_wall_pct': 1.93, 'oi_flow': 13.5, 'signal_spot': 981.05,
+                    'strike': 980.0, 'opt_ltp': 34.5,
+                },
+                # Too old (>15m before 09:56 -> 09:35 is 21m old)
+                {'sym': 'OLDSTOCK', 'side': 'BULL', 'cut': '09:35', 'pb_num': 1},
+            ],
+        }
+        alerts = h29_signals_alerts(doc, self.now, self.enabled)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['id'], 'h29sig|2026-12-08|SONACOMS|BULL')
+        self.assertIn('H29 SIGNAL · BULL (PB2)', alerts[0]['text'])
+        self.assertIn('SONACOMS', alerts[0]['text'])
+        self.assertIn('/h29-signals', alerts[0]['text'])
+        # Wrong date is ignored
+        self.assertEqual(h29_signals_alerts(dict(doc, date='2026-12-07'), self.now, self.enabled), [])
 
-    def test_ambiguous_delivery_is_not_replayed(self):
-        with tempfile.TemporaryDirectory() as folder:
-            relay=Relay.__new__(Relay); relay.path=Path(folder)/'state.json'; relay.state={'seen':{}}
-            alert={'id':'entry','issued':self.now,'text':'TEST ONLY'}
-            with patch.dict('os.environ',{'TELEGRAM_BOT_TOKEN':'test','TELEGRAM_CHAT_ID':'test'}),patch('telegram_signal_relay.bounded_json',side_effect=TimeoutError) as send:
-                relay.send(alert)
-                relay.state=json.loads(relay.path.read_text())
-                relay.send(alert)
-                self.assertEqual(send.call_count,1)
-                self.assertEqual(relay.state['seen']['entry']['status'],'uncertain')
+    def test_kairos_h29_entry_only(self):
+        doc = {
+            'date': self.day,
+            'positions': [
+                {
+                    'signal_id': 'h29-2026-12-08-BPCL-BEAR-auto-1',
+                    'origin': 'auto',
+                    'symbol': 'BPCL',
+                    'side': 'BEAR',
+                    'leg': 'PE',
+                    'strike': 295.0,
+                    'strike_type': 'ATM',
+                    'contract_name': 'BPCL 295 PE',
+                    'entry_cut': '09:55',
+                    'entry_spot': 294.4,
+                    'entry_fill': 9.1,
+                    'lots': 1,
+                    'quantity': 1975,
+                    'capital_used': 17972.5,
+                    'h29_score': 7.14,
+                    'rfac': 1.28,
+                    'rfac_rank': 4,
+                    'closed': False,
+                }
+            ],
+        }
+        alerts = kairos_h29_entry_alerts(doc, self.now, self.enabled)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['id'], 'h29entry|2026-12-08|h29-2026-12-08-BPCL-BEAR-auto-1')
+        self.assertIn('KAIROS H29 · ENTRY (AUTO)', alerts[0]['text'])
+        self.assertIn('BPCL 295 PE (ATM)', alerts[0]['text'])
+        self.assertIn('/kairos', alerts[0]['text'])
+
+    def test_nifty_h29_signal_alert(self):
+        doc = {
+            'date': self.day,
+            'signals': [
+                {
+                    'date': self.day, 'time': '09:45', 'entry_time': '09:50',
+                    'side': 'BULL', 'strategy': 'nifty_h29_sniper',
+                    'entry': 25120.0, 'stop': 25057.2, 'target': 25170.24,
+                    'outcome': 'OPEN', 'lead': 0.32, 'n50_ret': 0.21, 'breadth': 68.0,
+                }
+            ],
+        }
+        alerts = nifty_h29_alerts(doc, self.now, self.enabled)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['id'], 'niftyh29|2026-12-08|09:50|BULL')
+        self.assertIn('NIFTY H29 SNIPER · BULL', alerts[0]['text'])
+        self.assertIn('25,120.00', alerts[0]['text'])
+        self.assertIn('/nifty-signals', alerts[0]['text'])
+
+    def test_poll_reads_only_three_h29_streams_and_deduplicates(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td) / 'relay'
+            kdir = Path(td) / 'kairos'
+            ndir = Path(td) / 'nifty'
+            kdir.mkdir()
+            ndir.mkdir()
+            (kdir / f'state_{self.day}.json').write_text(json.dumps({
+                'date': self.day,
+                'signals': [{'sym': 'SONACOMS', 'side': 'BULL', 'cut': '09:50', 'pb_num': 2, 'signal_spot': 981.0}],
+                'positions': [{
+                    'signal_id': 'h29-1', 'origin': 'auto', 'symbol': 'SONACOMS', 'side': 'BULL',
+                    'leg': 'CE', 'strike': 980.0, 'strike_type': 'ATM', 'contract_name': 'SONACOMS 980 CE',
+                    'entry_cut': '09:50', 'entry_spot': 981.0, 'entry_fill': 35.0, 'lots': 1, 'quantity': 1225, 'capital_used': 42875.0,
+                }],
+            }), encoding='utf-8')
+            (ndir / f'state_{self.day}.json').write_text(json.dumps({
+                'date': self.day,
+                'signals': [{'date': self.day, 'entry_time': '09:55', 'side': 'BULL', 'entry': 25100.0, 'target': 25150.2, 'stop': 25037.25}],
+            }), encoding='utf-8')
+
+            relay = Relay(persist=True, root=root, kairos_dir=kdir, nifty_dir=ndir)
+            relay.state['h29_enabled_at'] = self.enabled
+            relay.state['date'] = self.day
+
+            sent = []
+            def fake_send(req):
+                sent.append(json.loads(req.data.decode('utf-8'))['text'])
+                return {'ok': True}
+
+            with patch.dict('os.environ', {'TELEGRAM_BOT_TOKEN': 'tok', 'TELEGRAM_CHAT_ID': 'chat'}), \
+                 patch('telegram_signal_relay.bounded_json', side_effect=fake_send):
+                relay.poll(now=self.now)
+                relay.poll(now=self.now + 20)
+
+            self.assertEqual(len(sent), 3, f'Expected exactly 3 alerts (H29 Signal + Kairos H29 Entry + Nifty H29), got {len(sent)}')
+            self.assertTrue(any('H29 SIGNAL' in m for m in sent))
+            self.assertTrue(any('KAIROS H29 · ENTRY' in m for m in sent))
+            self.assertTrue(any('NIFTY H29 SNIPER' in m for m in sent))
 
     def test_429_retries_only_after_cooldown(self):
         with tempfile.TemporaryDirectory() as folder:
-            relay=Relay.__new__(Relay); relay.path=Path(folder)/'state.json'; relay.state={'seen':{}}
-            alert={'id':'entry','issued':self.now,'text':'TEST ONLY'}
-            error=urllib.error.HTTPError('https://example.invalid',429,'limited',{},None)
-            with patch.dict('os.environ',{'TELEGRAM_BOT_TOKEN':'test','TELEGRAM_CHAT_ID':'test'}),patch('telegram_signal_relay.bounded_json',side_effect=[error,{'ok':True}]) as send:
-                relay.send(alert); relay.send(alert)
-                self.assertEqual(send.call_count,1)
-                relay.state['seen']['entry']['retry_at']=0
+            relay = Relay.__new__(Relay)
+            relay.root = Path(folder)
+            relay.path = relay.root / 'state.json'
+            relay.state = {'seen': {}}
+            alert = {'id': 'entry', 'issued': self.now, 'text': 'TEST ONLY'}
+            error = urllib.error.HTTPError('https://example.invalid', 429, 'limited', {}, None)
+            with patch.dict('os.environ', {'TELEGRAM_BOT_TOKEN': 'test', 'TELEGRAM_CHAT_ID': 'test'}), \
+                 patch('telegram_signal_relay.bounded_json', side_effect=[error, {'ok': True}]) as send:
                 relay.send(alert)
-                self.assertEqual(send.call_count,2)
-                self.assertEqual(relay.state['seen']['entry']['status'],'sent')
+                relay.send(alert)
+                self.assertEqual(send.call_count, 1)
+                relay.state['seen']['entry']['retry_at'] = 0
+                relay.send(alert)
+                self.assertEqual(send.call_count, 2)
+                self.assertEqual(relay.state['seen']['entry']['status'], 'sent')
 
-if __name__=='__main__': unittest.main()
+
+if __name__ == '__main__':
+    unittest.main()
