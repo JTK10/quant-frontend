@@ -56,7 +56,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "ORDS endpoint not configured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
 
-    const todayIst = getTodayIstDate(); // YYYYMMDD
+    const todayIst = getTodayIstDate().replace(/-/g, ""); // YYYYMMDD
     const now = new Date();
     const hmSec = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,

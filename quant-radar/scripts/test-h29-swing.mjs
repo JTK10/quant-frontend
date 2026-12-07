@@ -11,8 +11,11 @@ const nav = fs.readFileSync("components/NavSidebar.tsx", "utf8");
 assert(apiGet.includes("requireApiSession"), "GET /api/h29-swing must enforce session auth");
 assert(apiGet.includes("h29_swing"), "GET /api/h29-swing must query h29_swing source");
 assert(apiGet.includes("max-age=45"), "GET /api/h29-swing must use bounded private cache");
+assert(apiGet.includes("retriedAuth"), "GET /api/h29-swing must re-mint token and retry on 401");
 assert(apiCtrl.includes("requireApiSession"), "POST /api/h29-swing-control must enforce session auth");
+assert(apiCtrl.includes('replace(/-/g, "")'), "POST /api/h29-swing-control must format sig_date as YYYYMMDD without dashes");
 assert(apiCtrl.includes("CLOSE_POSITION") && apiCtrl.includes("CLOSE_ALL") && apiCtrl.includes("PAUSE_BOT") && apiCtrl.includes("RESUME_BOT"));
+assert(client.includes("Retaining last loaded snapshot"), "Client must retain last loaded snapshot on transient refresh failure");
 
 // UI completeness (Entry, Exit, Running Profit, Closed P&L, Full Dashboard)
 assert(page.includes("H29SwingClient"));

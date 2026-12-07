@@ -217,10 +217,20 @@ export default function H29SwingClient({ initialData }: { initialData: H29SwingP
     setBusy(true);
     try {
       const r = await fetch(`/api/h29-swing${fresh ? "?fresh=1" : ""}`, { cache: "no-store" });
-      if (r.ok) {
-        const j = (await r.json()) as H29SwingPayload;
-        setData(j);
+      if (!r.ok) {
+        setToast(`Unable to refresh H29 Swing feed (${r.status}). Showing last loaded snapshot.`);
+        return;
       }
+      const j = (await r.json()) as H29SwingPayload;
+      if (j && j.available !== false) {
+        setData(j);
+        setToast(null);
+      } else {
+        setData((prev) => (prev && prev.available !== false ? prev : j));
+        setToast("H29 Swing feed temporarily empty. Retaining last loaded snapshot.");
+      }
+    } catch {
+      setToast("Network error refreshing H29 Swing feed. Showing last loaded snapshot.");
     } finally {
       setBusy(false);
     }

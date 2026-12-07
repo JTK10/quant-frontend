@@ -476,7 +476,10 @@ def analyze_stock_bars(
 # =============================================================================
 # LIVE UPSTOX V3 INTRADAY BAR & NSE BHAVCOPY FETCHERS (ZERO AUTH)
 # =============================================================================
-def fetch_upstox_today_bar(instrument_key: str) -> Optional[Tuple[str, float, float, float, float, float]]:
+def fetch_upstox_today_bar(
+    instrument_key: str,
+    expected_date: Optional[str] = None,
+) -> Optional[Tuple[str, float, float, float, float, float]]:
     qk = urllib.parse.quote(instrument_key, safe="")
     url = UPSTOX_INTRA_V3.format(key=qk)
     st, raw = http_get_bytes(url, headers=UPSTOX_HDR, timeout=12)
@@ -488,6 +491,8 @@ def fetch_upstox_today_bar(instrument_key: str) -> Optional[Tuple[str, float, fl
             return None
         c = cs[0]
         dt = str(c[0])[:10]
+        if expected_date and dt != expected_date:
+            return None
         o, h, l, cl, v = float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5] or 0.0)
         if h > 0 and l > 0 and cl > 0:
             return (dt, o, h, l, cl, v)
@@ -496,14 +501,18 @@ def fetch_upstox_today_bar(instrument_key: str) -> Optional[Tuple[str, float, fl
     return None
 
 
-def fetch_today_bars_parallel(key_map: Dict[str, str], max_workers: int = 8) -> Dict[str, Tuple[str, float, float, float, float, float]]:
+def fetch_today_bars_parallel(
+    key_map: Dict[str, str],
+    max_workers: int = 8,
+    expected_date: Optional[str] = None,
+) -> Dict[str, Tuple[str, float, float, float, float, float]]:
     if not key_map:
         return {}
     out: Dict[str, Tuple[str, float, float, float, float, float]] = {}
 
     def _one(item: Tuple[str, str]):
         sym, key = item
-        bar = fetch_upstox_today_bar(key)
+        bar = fetch_upstox_today_bar(key, expected_date=expected_date)
         return sym, bar
 
     with ThreadPoolExecutor(max_workers=min(max_workers, len(key_map))) as ex:
@@ -566,18 +575,25 @@ def sync_eod_bhavcopy_and_indices(con: sqlite3.Connection) -> str:
         except Exception as exc:
             log(f"Bhavcopy parse error {ymd}: {exc}")
 
-    # 2. Refresh all 28 indices (last 10d hist + today's intraday daily bar)
+    # 2. Refresh all 28 indices (aligned to latest_dt so indices and equities never mix dates)
     fr_d = (today - timedelta(days=12)).isoformat()
-    to_d = today.isoformat()
+    to_d = latest_dt or today.isoformat()
+    idx_urls_for = (
+        lambda qk: (UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_d), UPSTOX_INTRA_V3.format(key=qk))
+        if latest_dt == today.isoformat()
+        else (UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_d),)
+    )
     idx_rows = []
     for isym, ikey in SECTOR_INDICES.items():
         qk = urllib.parse.quote(ikey, safe="")
-        for url in (UPSTOX_HIST_V2.format(key=qk, to_date=to_d, from_date=fr_d), UPSTOX_INTRA_V3.format(key=qk)):
+        for url in idx_urls_for(qk):
             st, raw = http_get_bytes(url, headers=UPSTOX_HDR, timeout=15)
             if st == 200 and raw:
                 try:
                     for c in (json.loads(raw.decode("utf-8")).get("data") or {}).get("candles") or []:
                         dt = str(c[0])[:10]
+                        if latest_dt and dt > latest_dt:
+                            continue
                         o, h, l, cl, v = float(c[1]), float(c[2]), float(c[3]), float(c[4]), float(c[5] or 0.0)
                         if h > 0 and l > 0 and cl > 0:
                             idx_rows.append((isym, dt, o, h, l, cl, v))
@@ -1000,25 +1016,27 @@ def refresh_open_positions_mtm(con: sqlite3.Connection, check_hard_stops: bool =
     """Fetch live Upstox v3 intraday bar for every open position -> update LTP & execute hard stops."""
     rows = con.execute(
         """
-        SELECT p.symbol, i.instrument_key, p.cur_sl
+        SELECT p.symbol, i.instrument_key, p.cur_sl, p.entry_date
         FROM bot_positions p
         JOIN instruments i ON i.symbol = p.symbol
         """
     ).fetchall()
     if not rows:
         return []
-    key_map = {sym: key for sym, key, _ in rows}
-    bars = fetch_today_bars_parallel(key_map, max_workers=8)
+    today_iso = datetime.now(IST).date().isoformat()
+    key_map = {sym: key for sym, key, _, _ in rows}
+    bars = fetch_today_bars_parallel(key_map, max_workers=8, expected_date=today_iso)
     now_hm = datetime.now(IST).strftime("%H:%M:%S")
     stopped = []
 
-    for sym, _, cur_sl in rows:
+    for sym, _, cur_sl, entry_date in rows:
         b = bars.get(sym)
         if not b:
             continue
-        _, o_px, h_px, l_px, c_px, _ = b
+        bar_dt, o_px, h_px, l_px, c_px, _ = b
         con.execute("UPDATE bot_positions SET last_ltp=?, last_ltp_ts=? WHERE symbol=?", (round(c_px, 2), now_hm, sym))
-        if check_hard_stops and l_px <= cur_sl:
+        # Guard bar_dt > entry_date: Upstox days/1 low includes pre-15:18 morning dips on entry day.
+        if check_hard_stops and bar_dt > entry_date and l_px <= cur_sl:
             raw_exit = min(o_px, cur_sl)
             res = close_position(con, sym, raw_exit, "INIT_SL")
             if res:
@@ -1377,11 +1395,18 @@ def run_phase(phase: str, db_path: Path = DEFAULT_DB, publish: bool = True) -> d
     # Always process manual website controls first (Pause / Resume / Close / Close All)
     process_ords_commands(con)
 
+    today_iso = datetime.now(IST).date().isoformat()
     today_breakouts: List[dict] = []
     cached_meta: Optional[dict] = None
+    prev_state: dict = {}
+    if STATE_JSON.exists():
+        try:
+            prev_state = json.loads(STATE_JSON.read_text(encoding="utf-8"))
+        except Exception:
+            prev_state = {}
 
     if phase == "open":
-        # Execute any queued EOD 50E / 21E exits at today's morning open!
+        # Execute any queued EOD 50E / 21E exits at today's morning open (only when today's bar exists!).
         queued = con.execute(
             """
             SELECT p.symbol, i.instrument_key, p.queued_exit_reason, p.last_ltp
@@ -1390,11 +1415,13 @@ def run_phase(phase: str, db_path: Path = DEFAULT_DB, publish: bool = True) -> d
             """
         ).fetchall()
         if queued:
-            bars = fetch_today_bars_parallel({s: k for s, k, _, _ in queued})
-            for sym, _, reason, fallback_px in queued:
+            bars = fetch_today_bars_parallel({s: k for s, k, _, _ in queued}, expected_date=today_iso)
+            for sym, _, reason, _ in queued:
                 b = bars.get(sym)
-                exit_px = b[1] if b else float(fallback_px)  # Open price!
-                close_position(con, sym, exit_px, reason)
+                if not b:
+                    log(f"DEFERRED OPEN EXIT {sym} ({reason}): no {today_iso} bar yet (NSE holiday or 09:16 feed delay)")
+                    continue
+                close_position(con, sym, b[1], reason)
         refresh_open_positions_mtm(con, check_hard_stops=True)
 
     elif phase == "mtm":
@@ -1404,77 +1431,81 @@ def run_phase(phase: str, db_path: Path = DEFAULT_DB, publish: bool = True) -> d
         # 15:18 IST Confirmed Pre-Close Breakout Engine (S9 Balanced!)
         refresh_open_positions_mtm(con, check_hard_stops=True)
 
-        # Fetch live 15:18 IST bars for benchmark/sectoral indices first
-        live_idx = fetch_today_bars_parallel(SECTOR_INDICES, max_workers=8)
+        # Fetch live 15:18 IST bars for benchmark/sectoral indices first (strictly today's session!)
+        live_idx = fetch_today_bars_parallel(SECTOR_INDICES, max_workers=8, expected_date=today_iso)
         cached_meta = compute_full_market_snapshot(con, live_idx_bars=live_idx)
         regime = cached_meta["regime"]
         sec_lookup = cached_meta["sec_lookup"]
 
-        # Load Ready Watchlist from SQLite & fetch their live 15:18 IST bars
-        ready_rows = con.execute(
-            """
-            SELECT symbol, instrument_key, name, sector, pivot, base_low, prev_close,
-                   ema21, ema50, ema200, high_52w, vol_sma50, adtv20_cr, rs_rating, vcp_score,
-                   base_depth_pct, tight5_pct, atr_ratio, ret63, sec_rank, sec_score
-            FROM bot_ready_cache ORDER BY rs_rating DESC
-            """
-        ).fetchall()
+        if not live_idx:
+            log(f"15:18 entry skipped: 0/{len(SECTOR_INDICES)} indices returned {today_iso} bar (NSE holiday or feed outage)")
+        else:
+            # Load Ready Watchlist from SQLite & fetch their live 15:18 IST bars
+            ready_rows = con.execute(
+                """
+                SELECT symbol, instrument_key, name, sector, pivot, base_low, prev_close,
+                       ema21, ema50, ema200, high_52w, vol_sma50, adtv20_cr, rs_rating, vcp_score,
+                       base_depth_pct, tight5_pct, atr_ratio, ret63, sec_rank, sec_score
+                FROM bot_ready_cache ORDER BY rs_rating DESC
+                """
+            ).fetchall()
 
-        live_ready = fetch_today_bars_parallel({r[0]: r[1] for r in ready_rows}, max_workers=8)
-        log(f"15:18 live bars fetched: indices={len(live_idx)}/{len(SECTOR_INDICES)}, ready={len(live_ready)}/{len(ready_rows)}")
-        bot_active = get_state(con, "status", "ACTIVE") == "ACTIVE"
-        cands_to_enter: List[dict] = []
+            live_ready = fetch_today_bars_parallel({r[0]: r[1] for r in ready_rows}, max_workers=8, expected_date=today_iso)
+            log(f"15:18 live bars fetched: indices={len(live_idx)}/{len(SECTOR_INDICES)}, ready={len(live_ready)}/{len(ready_rows)}")
+            bot_active = get_state(con, "status", "ACTIVE") == "ACTIVE"
+            cands_to_enter: List[dict] = []
 
-        for r in ready_rows:
-            (sym, _, name, sec, piv, blo, prev_c, e21, e50, e200, h52, vsma50, adtv, rsr, vcps, bd, t5, atrr, r63, srank, sscore) = r
-            b = live_ready.get(sym)
-            if not b:
-                continue
-            _, o_px, h_px, l_px, c_px, vol = b
-            vol_ratio = vol / vsma50 if vsma50 > 0 else 0.0
-            close_pos = (c_px - l_px) / (h_px - l_px) if h_px > l_px else 0.5
-            dist_piv = (c_px - piv) / piv * 100.0 if piv > 0 else 99.0
-            dist_e21 = (c_px - e21) / e21 * 100.0 if e21 > 0 else 99.0
-            pct_52w = (max(h52, h_px) - c_px) / max(h52, h_px) * 100.0
+            for r in ready_rows:
+                (sym, _, name, sec, piv, blo, prev_c, e21, e50, e200, h52, vsma50, adtv, rsr, vcps, bd, t5, atrr, r63, srank, sscore) = r
+                b = live_ready.get(sym)
+                if not b:
+                    continue
+                _, o_px, h_px, l_px, c_px, vol = b
+                vol_ratio = vol / vsma50 if vsma50 > 0 else 0.0
+                close_pos = (c_px - l_px) / (h_px - l_px) if h_px > l_px else 0.5
+                dist_piv = (c_px - piv) / piv * 100.0 if piv > 0 else 99.0
+                dist_e21 = (c_px - e21) / e21 * 100.0 if e21 > 0 else 99.0
+                pct_52w = (max(h52, h_px) - c_px) / max(h52, h_px) * 100.0
 
-            # Exact S9 Balanced 15:18 Confirmed Breakout checks
-            crossed = (c_px > piv) and (prev_c <= piv * 1.01)
-            vol_ok = vol_ratio >= CFG["min_vol_ratio"]
-            bar_ok = close_pos >= CFG["min_close_pos"]
-            not_ext = (dist_piv <= CFG["max_above_pivot"]) and (dist_e21 <= CFG["max_above_ema21"])
-            near_52 = pct_52w <= CFG["max_pct_52w"]
-            rs_ok = rsr >= CFG["min_rs_rating"]
-            sr = sec_lookup.get(sec, {})
-            sec_ok = bool(sr.get("is_top") and sr.get("idx_trend_ok") and sr.get("idx_beats_n500"))
+                # Exact S9 Balanced 15:18 Confirmed Breakout checks
+                crossed = (c_px > piv) and (prev_c <= piv * 1.01)
+                vol_ok = vol_ratio >= CFG["min_vol_ratio"]
+                bar_ok = close_pos >= CFG["min_close_pos"]
+                not_ext = (dist_piv <= CFG["max_above_pivot"]) and (dist_e21 <= CFG["max_above_ema21"])
+                near_52 = pct_52w <= CFG["max_pct_52w"]
+                rs_ok = rsr >= CFG["min_rs_rating"]
+                sr = sec_lookup.get(sec, {})
+                sec_ok = bool(sr.get("is_top") and sr.get("idx_trend_ok") and sr.get("idx_beats_n500"))
 
-            if crossed and vol_ok and bar_ok and not_ext and near_52 and rs_ok and sec_ok:
-                sec_pts = (1.0 - (srank - 1) / max(len(cached_meta["sectors"]), 1)) * 100.0
-                score = round(0.30 * vcps + 0.30 * rsr + 0.25 * sec_pts + 0.15 * min(vol_ratio / 3.0, 1.0) * 100.0, 1)
-                cands_to_enter.append(
-                    {
-                        "symbol": sym, "name": name, "sector": sec, "pivot": piv, "base_low": blo,
-                        "ema21": e21, "ema50": e50, "close": round(c_px, 2), "vol_ratio": round(vol_ratio, 2),
-                        "rs_rating": rsr, "vcp_score": vcps, "score": score, "dist_piv_pct": round(dist_piv, 2),
-                    }
-                )
+                if crossed and vol_ok and bar_ok and not_ext and near_52 and rs_ok and sec_ok:
+                    sec_pts = (1.0 - (srank - 1) / max(len(cached_meta["sectors"]), 1)) * 100.0
+                    score = round(0.30 * vcps + 0.30 * rsr + 0.25 * sec_pts + 0.15 * min(vol_ratio / 3.0, 1.0) * 100.0, 1)
+                    cands_to_enter.append(
+                        {
+                            "symbol": sym, "name": name, "sector": sec, "pivot": piv, "base_low": blo,
+                            "ema21": e21, "ema50": e50, "close": round(c_px, 2), "vol_ratio": round(vol_ratio, 2),
+                            "rs_rating": rsr, "vcp_score": vcps, "score": score, "dist_piv_pct": round(dist_piv, 2),
+                        }
+                    )
 
-        cands_to_enter.sort(key=lambda x: x["score"], reverse=True)
-        for cand in cands_to_enter:
-            status_str = "SKIPPED"
-            if not bot_active:
-                status_str = "SKIPPED_PAUSED"
-            elif not regime["gate_ok"]:
-                status_str = "SKIPPED_REGIME"
-            else:
-                res = open_position(con, cand, cand["close"], source_tag="AUTO_1518")
-                if res:
-                    status_str = f"ENTERED ({res['qty']} @ ₹{res['entry_px']})"
+            cands_to_enter.sort(key=lambda x: x["score"], reverse=True)
+            for cand in cands_to_enter:
+                status_str = "SKIPPED"
+                if not bot_active:
+                    status_str = "SKIPPED_PAUSED"
+                elif not regime["gate_ok"]:
+                    status_str = "SKIPPED_REGIME"
                 else:
-                    status_str = "SKIPPED_SLOTS_OR_CAP"
-            today_breakouts.append({**cand, "action_status": status_str})
+                    res = open_position(con, cand, cand["close"], source_tag="AUTO_1518")
+                    if res:
+                        status_str = f"ENTERED ({res['qty']} @ ₹{res['entry_px']})"
+                    else:
+                        status_str = "SKIPPED_SLOTS_OR_CAP"
+                today_breakouts.append({**cand, "action_status": status_str})
 
     elif phase == "eod":
-        # 16:25 IST Post-Close Full EOD Update
+        # 16:25/18:30 IST Post-Close Full EOD Update
+        prev_eod_date = get_state(con, "last_eod_date", "")
         latest_dt = sync_eod_bhavcopy_and_indices(con)
         cached_meta = compute_full_market_snapshot(con)
         regime = cached_meta["regime"]
@@ -1482,61 +1513,68 @@ def run_phase(phase: str, db_path: Path = DEFAULT_DB, publish: bool = True) -> d
         sums = cached_meta["summaries_by_sym"]
         n500_above50 = bool(regime["nifty500"].get("above50"))
 
-        # Update open positions EOD LTP, EMAs, Hard Stops, and Dynamic Sector Exit Trail (50E -> 21E)
-        open_rows = con.execute(
-            "SELECT symbol, sector, entry_date, cur_sl FROM bot_positions"
-        ).fetchall()
-        for sym, sec, edate, cur_sl in open_rows:
-            m = sums.get(sym)
-            if not m:
-                continue
-            # Check EOD hard stop hit
-            if m["low"] <= cur_sl:
-                close_position(con, sym, min(m["open"], cur_sl), "INIT_SL")
-                continue
+        is_fresh_session = bool(latest_dt and (latest_dt == today_iso or latest_dt > prev_eod_date))
+        if not is_fresh_session:
+            log(f"EOD Bhavcopy for {today_iso} not available (latest={latest_dt}); skipping position stop/trail & equity overwrite")
+        else:
+            # Update open positions EOD LTP, EMAs, Hard Stops, and Dynamic Sector Exit Trail (50E -> 21E)
+            open_rows = con.execute(
+                "SELECT symbol, sector, entry_date, cur_sl FROM bot_positions"
+            ).fetchall()
+            for sym, sec, edate, cur_sl in open_rows:
+                m = sums.get(sym)
+                if not m:
+                    continue
+                # Check EOD hard stop hit ONLY on sessions strictly after entry_date (entry is at 15:18!)
+                if m["date"] > edate and m["low"] <= cur_sl:
+                    close_position(con, sym, min(m["open"], cur_sl), "INIT_SL")
+                    continue
 
-            sr = sec_lookup.get(sec, {})
-            sec_above50 = bool(sr.get("idx_above50", True))
-            use_21 = (not sec_above50) or (not n500_above50)
-            active_trail = "EMA21" if use_21 else "EMA50"
-            trail_val = m["ema21"] if use_21 else m["ema50"]
+                sr = sec_lookup.get(sec, {})
+                sec_above50 = bool(sr.get("idx_above50", True))
+                use_21 = (not sec_above50) or (not n500_above50)
+                active_trail = "EMA21" if use_21 else "EMA50"
+                trail_val = m["ema21"] if use_21 else m["ema50"]
 
-            queued_reason = ""
-            if m["date"] > edate and trail_val and m["close"] < trail_val:
-                queued_reason = "TIGHT_21E" if use_21 else "TRAIL_EMA50"
-                log(f"QUEUED EXIT {sym} for next 09:16 Open: close ₹{m['close']} < {active_trail} ₹{trail_val} ({queued_reason})")
+                queued_reason = ""
+                if m["date"] > edate and trail_val and m["close"] < trail_val:
+                    queued_reason = "TIGHT_21E" if use_21 else "TRAIL_EMA50"
+                    log(f"QUEUED EXIT {sym} for next 09:16 Open: close ₹{m['close']} < {active_trail} ₹{trail_val} ({queued_reason})")
 
+                con.execute(
+                    """
+                    UPDATE bot_positions
+                    SET last_ltp=?, last_ltp_ts='15:30:00', ema21=?, ema50=?,
+                        active_trail=?, sec_idx_above50=?, queued_exit_reason=?
+                    WHERE symbol=?
+                    """,
+                    (round(m["close"], 2), m["ema21"], m["ema50"], active_trail, 1 if sec_above50 else 0, queued_reason, sym),
+                )
+            con.commit()
+
+            # Record daily equity curve point for the new session date
+            eq, cash, inv, unreal = portfolio_equity(con)
+            realized = float(get_state(con, "realized_pnl", "0.0"))
+            open_n = con.execute("SELECT COUNT(*) FROM bot_positions").fetchone()[0]
+            n500_c = regime["nifty500"].get("close")
             con.execute(
                 """
-                UPDATE bot_positions
-                SET last_ltp=?, last_ltp_ts='15:30:00', ema21=?, ema50=?,
-                    active_trail=?, sec_idx_above50=?, queued_exit_reason=?
-                WHERE symbol=?
+                INSERT OR REPLACE INTO bot_equity(date, equity, cash, invested, unrealized_pnl, realized_pnl, open_positions, n500_close)
+                VALUES (?,?,?,?,?,?,?,?)
                 """,
-                (round(m["close"], 2), m["ema21"], m["ema50"], active_trail, 1 if sec_above50 else 0, queued_reason, sym),
+                (latest_dt, round(eq, 2), round(cash, 2), round(inv, 2), round(unreal, 2), round(realized, 2), open_n, n500_c),
             )
-        con.commit()
+            con.commit()
 
-        # Record daily equity curve point
-        eq, cash, inv, unreal = portfolio_equity(con)
-        realized = float(get_state(con, "realized_pnl", "0.0"))
-        open_n = con.execute("SELECT COUNT(*) FROM bot_positions").fetchone()[0]
-        n500_c = regime["nifty500"].get("close")
-        con.execute(
-            """
-            INSERT OR REPLACE INTO bot_equity(date, equity, cash, invested, unrealized_pnl, realized_pnl, open_positions, n500_close)
-            VALUES (?,?,?,?,?,?,?,?)
-            """,
-            (latest_dt, round(eq, 2), round(cash, 2), round(inv, 2), round(unreal, 2), round(realized, 2), open_n, n500_c),
-        )
-        con.commit()
+    # Preserve same-date 15:18 breakouts across post-entry MTM and EOD runs
+    if phase != "entry" and str(prev_state.get("updated_at_ist") or "").startswith(today_iso):
+        today_breakouts = list(prev_state.get("today_breakouts") or [])
 
     # For phases that didn't recompute full market snapshot (open/mtm), reuse cached JSON regime/sectors/ready
     if cached_meta is None:
-        prev = json.loads(STATE_JSON.read_text(encoding="utf-8")) if STATE_JSON.exists() else {}
-        regime = prev.get("regime") or {}
-        sectors = prev.get("sectors") or []
-        ready = prev.get("ready_watchlist") or []
+        regime = prev_state.get("regime") or {}
+        sectors = prev_state.get("sectors") or []
+        ready = prev_state.get("ready_watchlist") or []
         if not regime:
             cached_meta = compute_full_market_snapshot(con)
             regime = cached_meta["regime"]

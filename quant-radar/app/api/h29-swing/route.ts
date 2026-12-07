@@ -30,7 +30,9 @@ async function fetchLatestH29Swing(): Promise<Record<string, unknown> | null> {
   const endpoint = process.env.PANTHER_SIGNALS_URL;
   if (!endpoint) throw new Error("ORDS endpoint unavailable");
 
-  const token = await getSharedOrdsToken();
+  let token = await getSharedOrdsToken();
+  let retriedAuth = false;
+  let sawOk = false;
 
   // Check today and walk back up to 5 days (handles weekends, holidays, pre-09:16 IST)
   for (let back = 0; back < 6; back++) {
@@ -45,8 +47,16 @@ async function fetchLatestH29Swing(): Promise<Record<string, unknown> | null> {
       signal: AbortSignal.timeout(8000),
       redirect: "error",
     });
+    if (res.status === 401 && !retriedAuth) {
+      invalidateSharedOrdsToken();
+      token = await getSharedOrdsToken();
+      retriedAuth = true;
+      back -= 1;
+      continue;
+    }
     if (res.status === 401) invalidateSharedOrdsToken();
     if (!res.ok || !res.body) continue;
+    sawOk = true;
 
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
@@ -81,6 +91,7 @@ async function fetchLatestH29Swing(): Promise<Record<string, unknown> | null> {
     }
     return latest;
   }
+  if (!sawOk) throw new Error("H29 Swing ORDS upstream failed");
   return null;
 }
 
@@ -92,11 +103,23 @@ export async function GET(req: NextRequest) {
   try {
     const loader = async () => {
       const snap = await fetchLatestH29Swing();
-      if (!snap) return JSON.stringify({ available: false, brand: "H29 SWING TRADE" });
+      if (!snap) return null;
       return JSON.stringify({ available: true, ...snap });
     };
-    const payload = forceFresh ? await loader() : await snapCache("latest", 45_000, loader);
-    return new NextResponse(payload, {
+    const cached = forceFresh
+      ? await loader()
+      : await snapCache("latest", 45_000, async () => {
+          const hit = await loader();
+          if (!hit) throw new Error("H29_SWING_EMPTY");
+          return hit;
+        }).catch((err) => {
+          if (err instanceof Error && err.message === "H29_SWING_EMPTY") return null;
+          throw err;
+        });
+    if (!cached) {
+      return NextResponse.json({ available: false, brand: "H29 SWING TRADE" }, { status: 200, headers: noStore });
+    }
+    return new NextResponse(cached, {
       status: 200,
       headers: {
         "Content-Type": "application/json",

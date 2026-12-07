@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "ORDS endpoint not configured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
     }
 
-    const todayIst = getTodayIstDate();
+    const todayIst = getTodayIstDate().replace(/-/g, "");
     const hmSec = new Intl.DateTimeFormat("en-GB", {
       timeZone: "Asia/Kolkata",
       hour: "2-digit",
@@ -51,15 +51,25 @@ export async function POST(req: NextRequest) {
       time: hmSec,
     };
 
-    const tok = await getSharedOrdsToken();
-    const r = await fetch(signalsUrl, {
+    let tok = await getSharedOrdsToken();
+    let r = await fetch(signalsUrl, {
       method: "POST",
       headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" },
       body: JSON.stringify(doc),
       cache: "no-store",
       signal: AbortSignal.timeout(12000),
     });
-    if (r.status === 401) invalidateSharedOrdsToken();
+    if (r.status === 401) {
+      invalidateSharedOrdsToken();
+      tok = await getSharedOrdsToken();
+      r = await fetch(signalsUrl, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${tok}`, "Content-Type": "application/json" },
+        body: JSON.stringify(doc),
+        cache: "no-store",
+        signal: AbortSignal.timeout(12000),
+      });
+    }
     if (!r.ok) {
       return NextResponse.json({ error: `ORDS publish failed (${r.status})` }, { status: 502, headers: { "Cache-Control": "no-store" } });
     }
