@@ -27,8 +27,48 @@ type SideFilters = {
   hideStale: boolean;
   pdBroken: boolean;
   noOb: boolean;
+  surgeOnly: boolean;
   sort: SortKey;
   descending: boolean;
+};
+
+type RvolSurgeItem = {
+  date?: string;
+  sym: string;
+  side: "BULL" | "BEAR";
+  bar_hm: string;
+  cut?: string;
+  entry: number;
+  ltp?: number;
+  rvol: number;
+  raw_rvol?: number;
+  p97: number;
+  pct?: number;
+  z: number;
+  surge?: number;
+  rfac?: number;
+  rfac_rank?: number;
+  body?: number;
+  ob_cnt?: number | null;
+  a_plus?: boolean;
+  sl_px?: number;
+  t1_px?: number;
+  t2_px?: number;
+  ret_pct?: number;
+  mfe_pct?: number;
+  mae_pct?: number;
+  secs_left?: number;
+  detected_at?: string;
+  status?: "FORMING" | "CONFIRMED";
+};
+
+type RvolSurgePayload = {
+  date?: string;
+  ts?: number;
+  regime?: { bar_hm?: string; cut?: string; n_rvol?: number; mkt_med?: number; live_p97?: number } | null;
+  confirmed: RvolSurgeItem[];
+  forming: RvolSurgeItem[];
+  forming_meta?: { bar_hm?: string; at?: string; elapsed?: number; secs_left?: number; live_p97?: number } | null;
 };
 
 const defaultFilters: SideFilters = {
@@ -38,6 +78,7 @@ const defaultFilters: SideFilters = {
   hideStale: false,
   pdBroken: false,
   noOb: false,
+  surgeOnly: false,
   sort: "rfac",
   descending: true,
 };
@@ -86,6 +127,69 @@ export default function IntradayBoostClient({
   const baseSnap = cuts[active]?.[1];
   const baseCut = cuts[active]?.[0] || "";
   const [liveDoc, setLiveDoc] = useState<RfacLiveDoc | null>(null);
+  const [surgeData, setSurgeData] = useState<RvolSurgePayload | null>(null);
+  const [showSurgeStrip, setShowSurgeStrip] = useState(true);
+  const [surgeStripAPlusOnly, setSurgeStripAPlusOnly] = useState(false);
+
+  // Guarded live RVOL Surge (5m confirmed + per-tick forming) polling
+  useEffect(() => {
+    setSurgeData(null);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ctrl: AbortController | null = null;
+    let dead = false;
+
+    const pull = async () => {
+      if (dead || document.hidden) return;
+      ctrl?.abort();
+      ctrl = new AbortController();
+      try {
+        const res = await fetch(`/api/rvol-surge?date=${encodeURIComponent(dateStr)}`, {
+          cache: "default",
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const j = await res.json();
+        if (!dead && j && j.date === dateStr) {
+          setSurgeData({
+            date: j.date,
+            ts: j.ts,
+            regime: j.regime || null,
+            confirmed: Array.isArray(j.confirmed) ? j.confirmed : [],
+            forming: Array.isArray(j.forming) ? j.forming : [],
+            forming_meta: j.forming_meta || null,
+          });
+        }
+      } catch {
+        // fail-open
+      }
+    };
+
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (dead || document.hidden || !isLatest) return;
+      const delay = sessionPollingDelay(dateStr, 15_000);
+      if (delay !== 15_000) return;
+      timer = setTimeout(() => {
+        void pull().finally(schedule);
+      }, 15_000);
+    };
+
+    const onVis = () => {
+      if (!document.hidden) void pull();
+      schedule();
+    };
+
+    void pull();
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [dateStr, isLatest]);
 
   // Guarded 1-minute live R.Fac overlay: ONLY when viewing today's latest cut during IST market hours while visible.
   useEffect(() => {
@@ -225,6 +329,32 @@ export default function IntradayBoostClient({
     });
   };
 
+  const toggleBothSurge = () => {
+    setFilters((cur) => {
+      const next = !(cur.bull.surgeOnly && cur.bear.surgeOnly);
+      return {
+        bull: { ...cur.bull, surgeOnly: next },
+        bear: { ...cur.bear, surgeOnly: next },
+      };
+    });
+  };
+
+  const visibleConfirmedSurges = useMemo(() => {
+    const list = surgeData?.confirmed || [];
+    if (isLatest || !currentCut) return list;
+    return list.filter((s) => (s.cut || s.bar_hm) <= currentCut);
+  }, [surgeData, isLatest, currentCut]);
+
+  const visibleFormingSurges = useMemo(() => (isLatest ? surgeData?.forming || [] : []), [surgeData, isLatest]);
+
+  const surgeBySym = useMemo(() => {
+    const m = new Map<string, RvolSurgeItem>();
+    for (const s of visibleConfirmedSurges) {
+      if (s.sym) m.set(s.sym.toUpperCase(), s);
+    }
+    return m;
+  }, [visibleConfirmedSurges]);
+
   const setBothPullback = (mode: PullbackMode) => {
     setFilters((cur) => ({
       bull: { ...cur.bull, pullback: mode },
@@ -257,13 +387,20 @@ export default function IntradayBoostClient({
     const sectorSet = selectedSector ? new Set(SECTOR_MEMBERS[selectedSector] || []) : null;
     // When Clear-Sky (3D+ or 5D), No-OB, or Pullback filter is active, evaluate across ALL active stocks so
     // gap-ups or triggered pullbacks aren't hidden by a tiny dip below 09:20 open.
-    const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 ? board.all : source;
+    const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 || f.surgeOnly ? board.all : source;
     const expectedDir = side === "bull" ? "BULL" : "BEAR";
     return pool
       .filter((r) => {
         if (q && !r.symbol.includes(q)) return false;
         if (sectorSet && !sectorSet.has(r.symbol)) return false;
         if (f.hideStale && r.stale) return false;
+        if (f.surgeOnly) {
+          const sg = surgeBySym.get(r.symbol);
+          const hasSg = Boolean(sg || r.surgeTime);
+          if (!hasSg) return false;
+          const sgDir = sg?.side || r.direction;
+          if (sgDir !== expectedDir) return false;
+        }
         if (f.pullback === 1 && (r.pbCount <= 0 || (r.pbDir && r.pbDir !== expectedDir))) return false;
         if (f.pullback === 2 && (!isFreshPb(r) || (r.pbDir && r.pbDir !== expectedDir))) return false;
         const clearVal = side === "bull" ? r.clearBull : r.clearBear;
@@ -292,8 +429,8 @@ export default function IntradayBoostClient({
       });
   };
 
-  const bullRows = useMemo(() => filterRows(board.bulls, "bull"), [board.all, board.bulls, filters, search, selectedSector]);
-  const bearRows = useMemo(() => filterRows(board.bears, "bear"), [board.all, board.bears, filters, search, selectedSector]);
+  const bullRows = useMemo(() => filterRows(board.bulls, "bull"), [board.all, board.bulls, filters, search, selectedSector, surgeBySym]);
+  const bearRows = useMemo(() => filterRows(board.bears, "bear"), [board.all, board.bears, filters, search, selectedSector, surgeBySym]);
   const boostedBulls = useMemo(() => board.bulls.filter((r) => (r.rfac ?? 0) >= 1.5).length, [board.bulls]);
   const boostedBears = useMemo(() => board.bears.filter((r) => (r.rfac ?? 0) >= 1.5).length, [board.bears]);
   const clearCounts = useMemo(
@@ -373,6 +510,14 @@ export default function IntradayBoostClient({
                 onChange={(e) => updateFilter(side, { noOb: e.target.checked })}
               />
               No OB
+            </label>
+            <label className="ib-check" title="Dynamic P>=97 RVOL Surge confirmed today (09:30-12:30)">
+              <input
+                type="checkbox"
+                checked={f.surgeOnly}
+                onChange={(e) => updateFilter(side, { surgeOnly: e.target.checked })}
+              />
+              ⚡ Surge
             </label>
             <select
               aria-label={`${side} Pullback filter`}
@@ -463,6 +608,20 @@ export default function IntradayBoostClient({
                       <td>
                         <div className="stock-actions">
                           <span className="stock-name">{r.symbol}</span>
+                          {(() => {
+                            const sg = surgeBySym.get(r.symbol);
+                            const st = sg?.bar_hm || r.surgeTime;
+                            if (!st) return null;
+                            const ap = Boolean(sg?.a_plus ?? r.surgeAPlus);
+                            const sz = sg?.z ?? r.surgeZ;
+                            const sp97 = sg?.p97 ?? r.surgeP97;
+                            const tip = `Dynamic RVOL Surge @ ${st}${sz !== null && sz !== undefined ? ` · Z=${sz.toFixed(2)}` : ""}${sp97 !== null && sp97 !== undefined ? ` · Live P97=${sp97.toFixed(1)}x` : ""}${ap ? " · A+ Tier" : ""}`;
+                            return (
+                              <span className={`rs-inline-pill ${ap ? "ap" : ""}`} title={tip}>
+                                ⚡{st}
+                              </span>
+                            );
+                          })()}
                           <button
                             type="button"
                             className="watch-add"
@@ -701,6 +860,14 @@ export default function IntradayBoostClient({
               >
                 No OB (0 Supply)
               </button>
+              <button
+                type="button"
+                className={`ib-cs-btn surge-btn ${filters.bull.surgeOnly && filters.bear.surgeOnly ? "on" : ""}`}
+                onClick={toggleBothSurge}
+                title="Shows stocks that triggered a Dynamic P>=97 RVOL Surge (09:30–12:30)"
+              >
+                ⚡ RVOL Surge ({visibleConfirmedSurges.length})
+              </button>
               <span className="ib-cs-hint">
                 3D+: {clearCounts.b3}B / {clearCounts.s3}S · 5D: {clearCounts.b5}B / {clearCounts.s5}S · 0-OB: {clearCounts.bOb}B / {clearCounts.sOb}S
               </span>
@@ -735,6 +902,138 @@ export default function IntradayBoostClient({
                 With PB: {pbCounts.bAll}B / {pbCounts.sAll}S · Fresh ≤15m: {pbCounts.bFresh}B / {pbCounts.sFresh}S
               </span>
             </div>
+
+            {(visibleFormingSurges.length > 0 || visibleConfirmedSurges.length > 0 || surgeData?.regime?.live_p97) && (
+              <section className="ib-surge-strip" aria-label="Live Dynamic RVOL Surge Tape">
+                <div className="ib-surge-head">
+                  <span className="ib-surge-title">
+                    ⚡ LIVE RVOL SURGE <span className="ib-surge-sub">P≥97 · 09:30–12:30</span>
+                  </span>
+                  {(surgeData?.forming_meta?.live_p97 || surgeData?.regime?.live_p97) && (
+                    <span className="ib-surge-regime">
+                      Live P97: {Number(surgeData?.forming_meta?.live_p97 ?? surgeData?.regime?.live_p97).toFixed(1)}×
+                      {surgeData?.regime?.mkt_med ? ` · Med ${Number(surgeData.regime.mkt_med).toFixed(2)}×` : ""}
+                    </span>
+                  )}
+                  <span className="ib-surge-counts">
+                    {visibleFormingSurges.length > 0 ? `${visibleFormingSurges.length} forming · ` : ""}
+                    {visibleConfirmedSurges.length} confirmed ({visibleConfirmedSurges.filter((s) => s.a_plus).length} A+)
+                  </span>
+                  <div className="ib-surge-actions">
+                    <button
+                      type="button"
+                      className={`ib-surge-btn ${surgeStripAPlusOnly ? "on" : ""}`}
+                      onClick={() => setSurgeStripAPlusOnly((v) => !v)}
+                      title="Show only A+ signals (0-OB or Z >= 3.0 — same tier sent to Telegram)"
+                    >
+                      ★ A+ Only
+                    </button>
+                    <button
+                      type="button"
+                      className="ib-surge-btn"
+                      onClick={() => setShowSurgeStrip((v) => !v)}
+                    >
+                      {showSurgeStrip ? "Hide" : "Show"}
+                    </button>
+                  </div>
+                </div>
+
+                {showSurgeStrip && (
+                  <div className="ib-surge-cards">
+                    {visibleFormingSurges
+                      .filter((s) => !surgeStripAPlusOnly || s.a_plus)
+                      .map((s) => (
+                        <div className={`ib-surge-card forming ${s.side.toLowerCase()}`} key={`form-${s.sym}-${s.bar_hm}`}>
+                          <div className="ib-sc-top">
+                            <span className="ib-sc-badge forming">⚡ FORMING {s.bar_hm}</span>
+                            <span className={`ib-sc-side ${s.side.toLowerCase()}`}>{s.side}</span>
+                          </div>
+                          <div className="ib-sc-mid">
+                            <b>{s.sym}</b>
+                            <span className="ib-sc-px">₹{s.entry.toFixed(1)}</span>
+                          </div>
+                          <div className="ib-sc-meta">
+                            <span>Pace {s.rvol.toFixed(1)}× <small>(P97 {s.p97.toFixed(1)}×)</small></span>
+                            <span>Z {s.z.toFixed(1)}</span>
+                          </div>
+                          <div className="ib-sc-foot">
+                            <span className="ib-sc-tags">
+                              {s.ob_cnt === 0 ? "0-OB" : ""}
+                              {s.ob_cnt === 0 && s.z >= 3 ? " · " : ""}
+                              {s.z >= 3 ? "Z≥3" : ""}
+                              {!s.a_plus ? "P97" : ""}
+                              {finite(s.secs_left) ? ` · ${Math.floor(s.secs_left / 60)}m${String(s.secs_left % 60).padStart(2, "0")}s` : ""}
+                            </span>
+                            <span className="ib-sc-links">
+                              <button
+                                type="button"
+                                className="watch-add"
+                                disabled={watchlist.includes(s.sym)}
+                                onClick={() => setWatchlist(addChartWatchlistSymbol(s.sym))}
+                              >
+                                {watchlist.includes(s.sym) ? "✓" : "+"}
+                              </button>
+                              <a className="tv-link" href={buildTradingChartsUrl(s.sym, s.sym)} target="_blank" rel="noopener noreferrer">
+                                ↗
+                              </a>
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+
+                    {visibleConfirmedSurges
+                      .filter((s) => !surgeStripAPlusOnly || s.a_plus)
+                      .map((s) => {
+                        const ret = finite(s.ret_pct) ? s.ret_pct : null;
+                        const mfe = finite(s.mfe_pct) ? s.mfe_pct : null;
+                        return (
+                          <div className={`ib-surge-card confirmed ${s.side.toLowerCase()} ${s.a_plus ? "ap" : ""}`} key={`conf-${s.sym}-${s.bar_hm}`}>
+                            <div className="ib-sc-top">
+                              <span className="ib-sc-time">{s.bar_hm}</span>
+                              <span className={`ib-sc-side ${s.side.toLowerCase()}`}>{s.side}</span>
+                            </div>
+                            <div className="ib-sc-mid">
+                              <b>{s.sym}</b>
+                              <span className="ib-sc-px">₹{s.entry.toFixed(1)}</span>
+                            </div>
+                            <div className="ib-sc-meta">
+                              <span>{s.rvol.toFixed(1)}× <small>(P97 {s.p97.toFixed(1)}×)</small></span>
+                              <span>Z {s.z.toFixed(1)}</span>
+                            </div>
+                            <div className="ib-sc-foot">
+                              <span className="ib-sc-tags">
+                                {s.a_plus ? (
+                                  <span className="ap-tag">★ {s.ob_cnt === 0 ? "0-OB" : "Z≥3"}</span>
+                                ) : (
+                                  <span>P97</span>
+                                )}
+                                {mfe !== null && mfe > 0 ? (
+                                  <span className="mfe-val"> · +{mfe.toFixed(1)}%</span>
+                                ) : ret !== null ? (
+                                  <span className={ret >= 0 ? "positive" : "negative"}> · {ret >= 0 ? "+" : ""}{ret.toFixed(1)}%</span>
+                                ) : null}
+                              </span>
+                              <span className="ib-sc-links">
+                                <button
+                                  type="button"
+                                  className="watch-add"
+                                  disabled={watchlist.includes(s.sym)}
+                                  onClick={() => setWatchlist(addChartWatchlistSymbol(s.sym))}
+                                >
+                                  {watchlist.includes(s.sym) ? "✓" : "+"}
+                                </button>
+                                <a className="tv-link" href={buildTradingChartsUrl(s.sym, s.sym)} target="_blank" rel="noopener noreferrer">
+                                  ↗
+                                </a>
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                )}
+              </section>
+            )}
 
             {showSectors && (
               <div className="ib-sector-strip" aria-label="Sector Scope based on R.Fac">

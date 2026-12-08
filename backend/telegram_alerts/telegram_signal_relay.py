@@ -1,7 +1,7 @@
-"""Notifications only: fresh H29 Signals, Kairos H29 Entry, and Nifty H29 Sniper Signal.
+"""Notifications only: fresh H29 Signals, Kairos H29 Entry, Nifty H29 Sniper Signal, and RVOL Surge A+.
 
-Reads VM2 local atomic state files written by ocelot.service (kairos_h29_data and
-nifty_h29_data). Zero broker calls, zero ORDS polling, idempotent persist-before-send.
+Reads VM2 local atomic state files written by ocelot.service (kairos_h29_data,
+nifty_h29_data, and rvol_surge_data). Zero broker calls, zero ORDS polling, idempotent persist-before-send.
 Legacy Pallas, Kairos 2.0, and Rusty CE OI Sharp Drop alerts are disabled.
 """
 import argparse
@@ -20,6 +20,7 @@ IST = ZoneInfo('Asia/Kolkata')
 ROOT = Path(os.environ.get('TELEGRAM_RELAY_ROOT', '/home/ubuntu/telegram-signals'))
 KAIROS_H29_DIR = Path(os.environ.get('KAIROS_H29_DATA_DIR', '/home/ubuntu/ocelot/kairos_h29_data'))
 NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/nifty_h29_data'))
+RVOL_SURGE_DIR = Path(os.environ.get('RVOL_SURGE_DATA_DIR', '/home/ubuntu/ocelot/rvol_surge_data'))
 MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
 HM_RE = re.compile(r'^(?:09|1[0-5]):[0-5][0-9]$')
 
@@ -243,11 +244,91 @@ def nifty_h29_alerts(state_doc, now, enabled_at):
     return alerts
 
 
+def rvol_surge_alerts(state_doc, now, enabled_at):
+    """Alert once per confirmed A+ Dynamic RVOL Surge signal (0-OB or Z >= 3.0)."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    confirmed = state_doc.get('confirmed')
+    if not isinstance(confirmed, list):
+        return []
+
+    alerts = []
+    for sig in confirmed[:60]:
+        if not isinstance(sig, dict):
+            continue
+        if not sig.get('a_plus'):
+            continue
+        sym = str(sig.get('sym') or '').strip().upper()
+        side = str(sig.get('side') or '').strip().upper()
+        bar_hm = str(sig.get('bar_hm') or '').strip()[:5]
+        cut = str(sig.get('cut') or bar_hm).strip()[:5]
+        if not sym or side not in ('BULL', 'BEAR'):
+            continue
+        issued = cut_epoch(today, cut)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        entry = sig.get('entry')
+        rvol = sig.get('rvol')
+        p97 = sig.get('p97')
+        z = sig.get('z')
+        surge = sig.get('surge')
+        rfac = sig.get('rfac')
+        rk = sig.get('rfac_rank')
+        body = sig.get('body')
+        ob_cnt = sig.get('ob_cnt')
+        sl_px = sig.get('sl_px')
+        t1_px = sig.get('t1_px')
+        t2_px = sig.get('t2_px')
+
+        tags = []
+        if ob_cnt == 0:
+            tags.append('0-OB Clear Sky')
+        if is_num(z) and float(z) >= 3.0:
+            tags.append(f'Z {float(z):.2f}')
+        if is_num(rk) and int(rk) <= 10:
+            tags.append(f'Top {int(rk)} R.Fac')
+
+        lines = [
+            f"⚡ RVOL SURGE A+ · {sym} ({side})",
+            f"Bar {bar_hm} (Confirmed {cut} IST)" + (f" · Entry ₹{float(entry):,.2f}" if is_num(entry) else ""),
+        ]
+        rv_parts = []
+        if is_num(rvol):
+            rv_parts.append(f"RVOL {float(rvol):.1f}x")
+        if is_num(p97):
+            rv_parts.append(f"Live P97 {float(p97):.1f}x")
+        if is_num(z):
+            rv_parts.append(f"Z {float(z):.2f}")
+        if is_num(surge):
+            rv_parts.append(f"{float(surge):.1f}x base")
+        if rv_parts:
+            lines.append(" · ".join(rv_parts))
+        ctx_parts = []
+        if is_num(rfac):
+            ctx_parts.append(f"R.Fac {float(rfac):.2f}" + (f" (#{int(rk)})" if is_num(rk) else ""))
+        if is_num(body):
+            ctx_parts.append(f"Body {float(body):.2f}")
+        if tags:
+            ctx_parts.append(" · ".join(tags))
+        if ctx_parts:
+            lines.append(" · ".join(ctx_parts))
+        if is_num(sl_px) and is_num(t1_px) and is_num(t2_px):
+            lines.append(f"Ref SL(-0.75%) ₹{float(sl_px):,.2f} · T1(+1.5%) ₹{float(t1_px):,.2f} · T2(+2.0%) ₹{float(t2_px):,.2f}")
+        lines.append("https://quant-radar-ai.vercel.app/intraday-boost")
+        alerts.append({'id': f'rvolsurge|{today}|{sym}|{side}', 'issued': issued, 'text': "\n".join(lines)})
+    return alerts
+
+
 class Relay:
-    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR):
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR):
         self.root = Path(root)
         self.kairos_dir = Path(kairos_dir)
         self.nifty_dir = Path(nifty_dir)
+        self.rvol_surge_dir = Path(rvol_surge_dir)
         if persist:
             self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / 'state.json'
@@ -327,6 +408,14 @@ class Relay:
         except Exception as exc:
             errors['nifty_h29'] = type(exc).__name__
 
+        # 3. Dynamic RVOL Surge A+ Confirmed (from local rvol_surge_data/YYYY-MM-DD.json)
+        try:
+            rs_state = read_state_file(self.rvol_surge_dir / f'{today}.json')
+            if rs_state:
+                alerts.extend(rvol_surge_alerts(rs_state, now, cutoff))
+        except Exception as exc:
+            errors['rvol_surge'] = type(exc).__name__
+
         for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
 
@@ -335,7 +424,7 @@ class Relay:
             'date': today,
             'checked_at': datetime.fromtimestamp(now, IST).isoformat(),
             'status': 'READY' if not errors else 'READ_ERROR',
-            'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal',
+            'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal, RVOL Surge A+',
             'errors': errors or None,
             'seen': len(self.state['seen']),
             'delivery_statuses': {
@@ -376,7 +465,7 @@ def main():
                     'date': day(time.time()),
                     'checked_at': current.isoformat(),
                     'status': 'STANDBY',
-                    'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal',
+                    'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal, RVOL Surge A+',
                 })
                 time.sleep(30)
 

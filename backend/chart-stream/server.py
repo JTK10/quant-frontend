@@ -11,6 +11,7 @@ import json
 import os
 import time
 from datetime import datetime
+from http import HTTPStatus
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -146,6 +147,26 @@ class Hub:
             if task:
                 task.cancel()
 
+    def active_bars_payload(self) -> dict[str, Any]:
+        bars = [
+            [
+                st.candle.symbol,
+                st.candle.time,
+                st.candle.open,
+                st.candle.high,
+                st.candle.low,
+                st.candle.close,
+                st.candle.volume,
+            ]
+            for st in self.aggregator._states.values()
+        ]
+        return {
+            "ts": round(time.time(), 3),
+            "recovering": self.recovering,
+            "count": len(bars),
+            "bars": bars,
+        }
+
 
 async def tail_feed(hub: Hub) -> None:
     open_path: Path | None = None
@@ -217,10 +238,41 @@ async def tail_feed(hub: Hub) -> None:
 async def main() -> None:
     try:
         import websockets
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
     except ImportError as exc:
         raise SystemExit("Install this isolated service dependency: pip install -r requirements.txt") from exc
     hub = Hub(load_names())
-    async with websockets.serve(hub.handler, HOST, PORT, max_size=64 * 1024):
+
+    def process_request(_connection: Any, request: Any) -> Any:
+        path = str(getattr(request, "path", "") or "").split("?", 1)[0]
+        if path == "/active-bars":
+            body = json.dumps(hub.active_bars_payload(), separators=(",", ":")).encode("utf-8")
+            return Response(
+                int(HTTPStatus.OK),
+                "OK",
+                Headers({"Content-Type": "application/json", "Cache-Control": "no-store"}),
+                body,
+            )
+        if path == "/health":
+            body = json.dumps(
+                {
+                    "ok": True,
+                    "recovering": hub.recovering,
+                    "active_bars": len(hub.aggregator._states),
+                    "clients": len(hub.clients),
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+            return Response(
+                int(HTTPStatus.OK),
+                "OK",
+                Headers({"Content-Type": "application/json", "Cache-Control": "no-store"}),
+                body,
+            )
+        return None
+
+    async with websockets.serve(hub.handler, HOST, PORT, max_size=64 * 1024, process_request=process_request):
         print(f"chart stream listening on ws://{HOST}:{PORT}", flush=True)
         await tail_feed(hub)
 

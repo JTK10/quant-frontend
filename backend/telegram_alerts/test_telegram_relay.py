@@ -12,6 +12,7 @@ from telegram_signal_relay import (
     h29_signals_alerts,
     kairos_h29_entry_alerts,
     nifty_h29_alerts,
+    rvol_surge_alerts,
 )
 
 IST = ZoneInfo('Asia/Kolkata')
@@ -102,13 +103,39 @@ class H29RelayTests(unittest.TestCase):
         self.assertIn('25,120.00', alerts[0]['text'])
         self.assertIn('/nifty-signals', alerts[0]['text'])
 
+    def test_rvol_surge_a_plus_only_alert(self):
+        doc = {
+            'date': self.day,
+            'confirmed': [
+                {
+                    'sym': 'SRF', 'side': 'BULL', 'bar_hm': '09:50', 'cut': '09:55',
+                    'entry': 2702.0, 'rvol': 11.5, 'p97': 5.6, 'z': 3.06, 'surge': 2.7,
+                    'rfac': 1.24, 'rfac_rank': 26, 'body': 1.0, 'ob_cnt': 0, 'a_plus': True,
+                    'sl_px': 2681.74, 't1_px': 2742.53, 't2_px': 2756.04,
+                },
+                {
+                    'sym': 'KEI', 'side': 'BULL', 'bar_hm': '09:50', 'cut': '09:55',
+                    'entry': 3884.0, 'rvol': 7.6, 'p97': 7.6, 'z': 2.39, 'surge': 3.8,
+                    'rfac': 1.57, 'rfac_rank': 24, 'body': 0.94, 'ob_cnt': 1, 'a_plus': False,
+                },
+            ],
+        }
+        alerts = rvol_surge_alerts(doc, self.now, self.enabled)
+        self.assertEqual(len(alerts), 1)
+        self.assertEqual(alerts[0]['id'], 'rvolsurge|2026-12-08|SRF|BULL')
+        self.assertIn('RVOL SURGE A+ · SRF (BULL)', alerts[0]['text'])
+        self.assertIn('0-OB Clear Sky', alerts[0]['text'])
+        self.assertIn('/intraday-boost', alerts[0]['text'])
+
     def test_poll_reads_only_three_h29_streams_and_deduplicates(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / 'relay'
             kdir = Path(td) / 'kairos'
             ndir = Path(td) / 'nifty'
+            rdir = Path(td) / 'rvol_surge'
             kdir.mkdir()
             ndir.mkdir()
+            rdir.mkdir()
             (kdir / f'state_{self.day}.json').write_text(json.dumps({
                 'date': self.day,
                 'signals': [{'sym': 'SONACOMS', 'side': 'BULL', 'cut': '09:50', 'pb_num': 2, 'signal_spot': 981.0}],
@@ -123,7 +150,17 @@ class H29RelayTests(unittest.TestCase):
                 'signals': [{'date': self.day, 'entry_time': '09:55', 'side': 'BULL', 'entry': 25100.0, 'target': 25150.2, 'stop': 25037.25}],
             }), encoding='utf-8')
 
-            relay = Relay(persist=True, root=root, kairos_dir=kdir, nifty_dir=ndir)
+            (rdir / f'{self.day}.json').write_text(json.dumps({
+                'date': self.day,
+                'confirmed': [{
+                    'sym': 'SRF', 'side': 'BULL', 'bar_hm': '09:50', 'cut': '09:55',
+                    'entry': 2702.0, 'rvol': 11.5, 'p97': 5.6, 'z': 3.06, 'surge': 2.7,
+                    'rfac': 1.24, 'rfac_rank': 26, 'body': 1.0, 'ob_cnt': 0, 'a_plus': True,
+                    'sl_px': 2681.74, 't1_px': 2742.53, 't2_px': 2756.04,
+                }],
+            }), encoding='utf-8')
+
+            relay = Relay(persist=True, root=root, kairos_dir=kdir, nifty_dir=ndir, rvol_surge_dir=rdir)
             relay.state['h29_enabled_at'] = self.enabled
             relay.state['date'] = self.day
 
@@ -137,10 +174,11 @@ class H29RelayTests(unittest.TestCase):
                 relay.poll(now=self.now)
                 relay.poll(now=self.now + 20)
 
-            self.assertEqual(len(sent), 3, f'Expected exactly 3 alerts (H29 Signal + Kairos H29 Entry + Nifty H29), got {len(sent)}')
+            self.assertEqual(len(sent), 4, f'Expected exactly 4 alerts (H29 Signal + Kairos H29 Entry + Nifty H29 + RVOL Surge A+), got {len(sent)}')
             self.assertTrue(any('H29 SIGNAL' in m for m in sent))
             self.assertTrue(any('KAIROS H29 · ENTRY' in m for m in sent))
             self.assertTrue(any('NIFTY H29 SNIPER' in m for m in sent))
+            self.assertTrue(any('RVOL SURGE A+' in m for m in sent))
 
     def test_429_retries_only_after_cooldown(self):
         with tempfile.TemporaryDirectory() as folder:

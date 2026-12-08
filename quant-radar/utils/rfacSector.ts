@@ -34,6 +34,10 @@ export type RfacStockRow = {
   nextRPrice: number | null;
   underlyingS: number | null; // 0 = zero underlying 5m L=15 S/OB/15d support
   nextSPrice: number | null;
+  surgeTime: string; // Dynamic P>=97 RVOL Surge bar time (HH:MM)
+  surgeZ: number | null;
+  surgeP97: number | null;
+  surgeAPlus: boolean;
 };
 
 export type RfacSectorRow = {
@@ -175,6 +179,10 @@ export function buildRfacSectorScope(
         nextRPrice,
         underlyingS,
         nextSPrice,
+        surgeTime: typeof r.rs_t === 'string' && /^\d{2}:\d{2}$/.test(r.rs_t) ? r.rs_t : '',
+        surgeZ: rfacNum(r.rs_z),
+        surgeP97: rfacNum(r.rs_p97),
+        surgeAPlus: r.rs_ap === 1,
       };
 
       const prev = rows.get(symbol);

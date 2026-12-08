@@ -76,6 +76,10 @@ export function projectRustySnapshot(snapshot: Snapshot, rvol?: RustyRvolPoints,
       ob_s: typeof row.ob_s === 'number' && Number.isFinite(row.ob_s) && row.ob_s >= 0 ? Math.floor(row.ob_s) : null,
       ob_rp: typeof row.ob_rp === 'number' && Number.isFinite(row.ob_rp) ? row.ob_rp : null,
       ob_sp: typeof row.ob_sp === 'number' && Number.isFinite(row.ob_sp) ? row.ob_sp : null,
+      rs_t: typeof row.rs_t === 'string' && /^\d{2}:\d{2}$/.test(row.rs_t) ? row.rs_t : null,
+      rs_z: typeof row.rs_z === 'number' && Number.isFinite(row.rs_z) ? row.rs_z : null,
+      rs_p97: typeof row.rs_p97 === 'number' && Number.isFinite(row.rs_p97) ? row.rs_p97 : null,
+      rs_ap: row.rs_ap === 1 ? 1 : row.rs_ap === 0 ? 0 : null,
       pb_n, pb_cut, pb_hist, pb_dir
     };
     // Omitted unavailable fields render identically and avoid repeated null keys.
@@ -85,6 +89,7 @@ export function projectRustySnapshot(snapshot: Snapshot, rvol?: RustyRvolPoints,
     source: 'rusty', cap: 'RUSTY', cut: snapshot.cut, time: snapshot.time,
     ...(snapshot.cs_v === 1 ? { cs_v: 1 } : {}),
     ...(snapshot.ob_v === 1 ? { ob_v: 1 } : {}),
+    ...(snapshot.rs_v === 1 ? { rs_v: 1 } : {}),
     ...(snapshot.pb_v === 2 ? { pb_v: 2 } : {}),
     bull: visible(snapshot.bull, 'bull'), bear: visible(snapshot.bear, 'bear'),
   };
