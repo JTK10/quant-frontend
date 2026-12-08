@@ -345,7 +345,9 @@ def evaluate_bar_batch(
                 else:
                     ob_cnt, ob_px = _ob_count(rfac_store, sym, side, c, day_h, day_l)
                     rk = rank_map.get(sym, 999)
-                    a_plus = (ob_cnt == 0) or (z >= 3.0)
+                    # 6-month (130-day) walk-forward proven A+ gate: strictly 0-OB Clear Sky (PF 1.25 / Trail 1.31)
+                    a_plus = ob_cnt == 0
+                    super_ap = (ob_cnt == 0) and (z >= 3.0)
                     sl_px = round(c * (1.0 - SL_PCT / 100.0) if side == "BULL" else c * (1.0 + SL_PCT / 100.0), 2)
                     t1_px = round(c * (1.0 + T1_PCT / 100.0) if side == "BULL" else c * (1.0 - T1_PCT / 100.0), 2)
                     t2_px = round(c * (1.0 + T2_PCT / 100.0) if side == "BULL" else c * (1.0 - T2_PCT / 100.0), 2)
@@ -371,6 +373,7 @@ def evaluate_bar_batch(
                         "ob_cnt": ob_cnt,
                         "ob_px": ob_px,
                         "a_plus": a_plus,
+                        "super_ap": super_ap,
                         "sl_px": sl_px,
                         "t1_px": t1_px,
                         "t2_px": t2_px,

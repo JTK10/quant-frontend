@@ -118,12 +118,18 @@ class H29RelayTests(unittest.TestCase):
                     'entry': 3884.0, 'rvol': 7.6, 'p97': 7.6, 'z': 2.39, 'surge': 3.8,
                     'rfac': 1.57, 'rfac_rank': 24, 'body': 0.94, 'ob_cnt': 1, 'a_plus': False,
                 },
+                {
+                    # High Z>=3.0 WITH overhead OB must NOT ping Telegram
+                    'sym': 'BAJAJFINSV', 'side': 'BULL', 'bar_hm': '09:50', 'cut': '09:55',
+                    'entry': 1827.5, 'rvol': 19.4, 'p97': 8.0, 'z': 3.41, 'surge': 10.1,
+                    'rfac': 1.35, 'rfac_rank': 27, 'body': 1.0, 'ob_cnt': 8, 'a_plus': True,
+                },
             ],
         }
         alerts = rvol_surge_alerts(doc, self.now, self.enabled)
         self.assertEqual(len(alerts), 1)
         self.assertEqual(alerts[0]['id'], 'rvolsurge|2026-12-08|SRF|BULL')
-        self.assertIn('RVOL SURGE A+ · SRF (BULL)', alerts[0]['text'])
+        self.assertIn('RVOL SURGE SUPER A+ · SRF (BULL)', alerts[0]['text'])
         self.assertIn('0-OB Clear Sky', alerts[0]['text'])
         self.assertIn('/intraday-boost', alerts[0]['text'])
 
@@ -178,7 +184,7 @@ class H29RelayTests(unittest.TestCase):
             self.assertTrue(any('H29 SIGNAL' in m for m in sent))
             self.assertTrue(any('KAIROS H29 · ENTRY' in m for m in sent))
             self.assertTrue(any('NIFTY H29 SNIPER' in m for m in sent))
-            self.assertTrue(any('RVOL SURGE A+' in m for m in sent))
+            self.assertTrue(any('RVOL SURGE SUPER A+' in m for m in sent))
 
     def test_429_retries_only_after_cooldown(self):
         with tempfile.TemporaryDirectory() as folder:

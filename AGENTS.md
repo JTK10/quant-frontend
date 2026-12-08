@@ -31,7 +31,7 @@ When running in Antigravity Remote Agents, `.agents/environment.json` runs `scri
   - **Nifty H29 Sniper:** `nifty_h29_live.py` + `nifty_h29_data/state_YYYY-MM-DD.json`
   - **Dynamic RVOL Surge (`P ≥ 97` + `Z_rvol`):** `rvol_surge_live.py` (synced with `backend/rvol_surge/rvol_surge_live.py`) + `rvol_surge_data/YYYY-MM-DD.json` (`confirmed`, `forming`, `regime`, `debug.p97_rejects`). Publishes ORDS `source="rvol_surge"` (5m confirmed) & `source="rvol_surge_live"` (per-tick forming via VM1 `/active-bars`).
   - **Option Chains (read-only safe):** `/home/ubuntu/pallas/input/YYYYMMDD-HHMM.json`
-- **H29 Telegram Signal Relay (`telegram-signals.service`):** `/home/ubuntu/telegram-signals/telegram_signal_relay.py` (synced with `backend/telegram_alerts/telegram_signal_relay.py`) — sends **ONLY** H29 Signals, Kairos H29 Entry, Nifty H29 Signal, and **RVOL Surge A+ (`0-OB` or `Z ≥ 3.0`)**. Supports `--probe`.
+- **H29 Telegram Signal Relay (`telegram-signals.service`):** `/home/ubuntu/telegram-signals/telegram_signal_relay.py` (synced with `backend/telegram_alerts/telegram_signal_relay.py`) — sends **ONLY** H29 Signals, Kairos H29 Entry, Nifty H29 Signal, and **RVOL Surge A+ (strictly `0-OB` Clear Sky; `SUPER A+` when `0-OB` + `Z ≥ 3.0`)**. Supports `--probe`.
 
 ## 2b. Live Market Cloud Debug Commands (Dynamic RVOL Surge)
 If something looks off during live market (`09:30–12:30 IST`), run these read-only checks from Antigravity Cloud:

@@ -245,7 +245,7 @@ def nifty_h29_alerts(state_doc, now, enabled_at):
 
 
 def rvol_surge_alerts(state_doc, now, enabled_at):
-    """Alert once per confirmed A+ Dynamic RVOL Surge signal (0-OB or Z >= 3.0)."""
+    """Alert once per confirmed A+ Dynamic RVOL Surge signal (strictly 0-OB Clear Sky)."""
     if not isinstance(state_doc, dict):
         return []
     today = day(now)
@@ -259,7 +259,7 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
     for sig in confirmed[:60]:
         if not isinstance(sig, dict):
             continue
-        if not sig.get('a_plus'):
+        if not sig.get('a_plus') or sig.get('ob_cnt') != 0:
             continue
         sym = str(sig.get('sym') or '').strip().upper()
         side = str(sig.get('side') or '').strip().upper()
@@ -292,8 +292,9 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
         if is_num(rk) and int(rk) <= 10:
             tags.append(f'Top {int(rk)} R.Fac')
 
+        tier_hdr = "⚡ RVOL SURGE SUPER A+" if (ob_cnt == 0 and is_num(z) and float(z) >= 3.0) else "⚡ RVOL SURGE A+"
         lines = [
-            f"⚡ RVOL SURGE A+ · {sym} ({side})",
+            f"{tier_hdr} · {sym} ({side})",
             f"Bar {bar_hm} (Confirmed {cut} IST)" + (f" · Entry ₹{float(entry):,.2f}" if is_num(entry) else ""),
         ]
         rv_parts = []

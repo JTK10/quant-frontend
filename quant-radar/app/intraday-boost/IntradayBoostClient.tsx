@@ -924,9 +924,9 @@ export default function IntradayBoostClient({
                       type="button"
                       className={`ib-surge-btn ${surgeStripAPlusOnly ? "on" : ""}`}
                       onClick={() => setSurgeStripAPlusOnly((v) => !v)}
-                      title="Show only A+ signals (0-OB or Z >= 3.0 — same tier sent to Telegram)"
+                      title="Show only A+ Clear Sky signals (0-OB — same tier sent to Telegram)"
                     >
-                      ★ A+ Only
+                      ★ 0-OB A+ Only
                     </button>
                     <button
                       type="button"
@@ -1003,9 +1003,9 @@ export default function IntradayBoostClient({
                             <div className="ib-sc-foot">
                               <span className="ib-sc-tags">
                                 {s.a_plus ? (
-                                  <span className="ap-tag">★ {s.ob_cnt === 0 ? "0-OB" : "Z≥3"}</span>
+                                  <span className="ap-tag">{s.z >= 3 ? "★★ 0-OB·Z≥3" : "★ 0-OB"}</span>
                                 ) : (
-                                  <span>P97</span>
+                                  <span>{s.z >= 3 ? "Z≥3" : "P97"}</span>
                                 )}
                                 {mfe !== null && mfe > 0 ? (
                                   <span className="mfe-val"> · +{mfe.toFixed(1)}%</span>
