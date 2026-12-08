@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { computeSwingSupply } from "../app/charts/swingSupply.ts";
+import { projectRustySnapshot } from "../utils/rustyHistory.ts";
 
 // Build synthetic 5m bars across 2 sessions (day 1 = 35 bars with a clear L=5 swing high at bar 15 @ 110, day 2 = breakout above 110)
 const day1Start = Math.floor(Date.parse("2026-12-04T09:15:00+05:30") / 1000);
@@ -50,4 +51,27 @@ const resGap = computeSwingSupply(gapBars, "5m", 5);
 assert.ok(resGap.zones.some((z) => z.kind === "BEAR_OB" && z.top === 104 && z.bottom === 101), "Expected bearish OB gap [101..104]");
 assert.ok(resGap.overheadRCount >= 1);
 
-console.log("PASS: test-swing-supply (L=5 swing R/S, breakout termination, 0-OB clear sky, bearish OB gap)");
+// Regression test: projectRustySnapshot must preserve ob_r (including 0!), ob_s, ob_rp, ob_sp, and ob_v
+const proj = projectRustySnapshot({
+  cut: "10:00",
+  time: "10:00",
+  cs_v: 1,
+  ob_v: 1,
+  pb_v: 2,
+  bull: [
+    { s: "DATAPATTNS", mv: 2.99, cs_b: 5, ob_r: 0, ob_s: 12, ob_sp: 4336.0 },
+    { s: "PERSISTENT", mv: 2.50, ob_r: 1, ob_rp: 6420.5, ob_s: 2, ob_sp: 6144.5 },
+  ],
+  bear: [
+    { s: "TESTBEAR", mv: -2.1, ob_r: 3, ob_rp: 520.0, ob_s: 0 },
+  ],
+});
+assert.equal(proj.ob_v, 1);
+assert.equal(proj.bull[0].ob_r, 0, "ob_r=0 must survive projection");
+assert.equal(proj.bull[0].ob_s, 12);
+assert.equal(proj.bull[0].ob_sp, 4336.0);
+assert.equal(proj.bull[1].ob_r, 1);
+assert.equal(proj.bull[1].ob_rp, 6420.5);
+assert.equal(proj.bear[0].ob_s, 0, "ob_s=0 must survive projection");
+
+console.log("PASS: test-swing-supply (L=5 swing R/S, breakout termination, 0-OB clear sky, bearish OB gap, projectRustySnapshot ob_r/ob_s)");
