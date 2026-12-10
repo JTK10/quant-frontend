@@ -51,6 +51,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "MANUAL_TRADE requires symbol and side (BULL or BEAR)" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
 
+    const clampNum = (v: unknown, lo: number, hi: number, fallback: number) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
+    };
+    const isManual = action === "MANUAL_TRADE";
+    const realSim = isManual ? (body?.real_sim !== undefined ? Boolean(body.real_sim) : true) : undefined;
+    const lotsMode = isManual ? (String(body?.lots_mode || "1_lot").toLowerCase() === "budget" ? "budget" : "1_lot") : undefined;
+    const maxSpreadPct = isManual ? clampNum(body?.max_spread_pct, 0.5, 10.0, 2.5) : undefined;
+    const disasterSlPct = isManual ? clampNum(body?.disaster_sl_pct, -60.0, -5.0, -28.0) : undefined;
+    const optMaxLossPct = isManual ? clampNum(body?.opt_max_loss_pct, -50.0, -5.0, -25.0) : undefined;
+    const profitLock = isManual ? (body?.profit_lock !== undefined ? Boolean(body.profit_lock) : true) : undefined;
+    const strictLiquidity = isManual ? (body?.strict_liquidity !== undefined ? Boolean(body.strict_liquidity) : true) : undefined;
+
     const signalsUrl = process.env.PANTHER_SIGNALS_URL;
     if (!signalsUrl) {
       return NextResponse.json({ error: "ORDS endpoint not configured" }, { status: 503, headers: { "Cache-Control": "no-store" } });
@@ -74,6 +87,13 @@ export async function POST(req: NextRequest) {
       symbol: symbol || undefined,
       side: side || undefined,
       signal_id: signalId || undefined,
+      real_sim: realSim,
+      lots_mode: lotsMode,
+      max_spread_pct: maxSpreadPct,
+      disaster_sl_pct: disasterSlPct,
+      opt_max_loss_pct: optMaxLossPct,
+      profit_lock: profitLock,
+      strict_liquidity: strictLiquidity,
       ts: Math.round(Date.now() / 1000),
       time: hmSec,
     };

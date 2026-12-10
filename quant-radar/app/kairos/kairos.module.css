@@ -22,7 +22,7 @@
 @media(max-width:1150px) { .header { padding:20px; }.toolbar { padding:12px 20px; }.content { padding:0 20px 65px; }.focusGrid { grid-template-columns:minmax(0,1fr); } }
 @media(max-width:760px) { .header { flex-wrap:wrap; padding:18px 16px 14px; gap:15px; }.brand h1 { font-size:25px; }.controls { flex-wrap:wrap; }.toolbar { padding:12px 16px; }.pipeline { display:none; }.content { padding:0 16px 65px; }.health { flex-wrap:wrap; }.timestamp { font-size:9px; }.metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px; }.metric { padding:13px; }.metricValue { font-size:24px; }.focusGrid { gap:12px; margin-bottom:20px; }.positionTitle { flex-wrap:wrap; }.positionTitle h2 { font-size:15px; }.positionPnl { font-size:21px; }.tradeDetails { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 0; }.detail:nth-child(3) { padding-left:0; border:0; }.executionTimeline { gap:7px; }.executionTimeline>span:not(.timelineLine) { flex-wrap:wrap; white-space:normal; }.executionTimeline b { font-size:9px; }.footer { flex-wrap:wrap; }.footer>span:last-child { display:none; } }
 
-.h29Controls { display:flex; gap:8px; flex-wrap:wrap; margin:12px 0 8px; }
+.h29Controls { display:flex; gap:8px; flex-wrap:wrap; margin:12px 18px 8px; }
 .ctrlBtn { padding:7px 12px; border-radius:8px; font-size:12px; font-weight:700; cursor:pointer; border:1px solid transparent; transition:background 140ms ease, opacity 140ms ease; }
 .ctrlBtn:disabled { opacity:0.42; cursor:not-allowed; }
 .ctrlTp { background:rgba(34,197,94,0.16); border-color:rgba(34,197,94,0.5); color:#86efac; }
@@ -31,5 +31,20 @@
 .ctrlClose:hover:not(:disabled) { background:rgba(245,158,11,0.3); }
 .ctrlKill { background:rgba(239,68,68,0.18); border-color:rgba(239,68,68,0.55); color:#fca5a5; }
 .ctrlKill:hover:not(:disabled) { background:rgba(239,68,68,0.32); }
-.ctrlOk { margin:4px 0 6px; font-size:12px; color:#86efac; }
-.ctrlErr { margin:4px 0 6px; font-size:12px; color:#fca5a5; }
+.ctrlOk { margin:4px 18px 6px; font-size:12px; color:#86efac; }
+.ctrlErr { margin:4px 18px 6px; font-size:12px; color:#fca5a5; }
+.simBox { margin:10px 18px 12px; padding:11px 12px; border:1px solid rgba(84,216,237,0.22); border-radius:9px; background:rgba(8,14,26,0.68); display:grid; gap:8px; }
+.simHeader { display:flex; justify-content:space-between; align-items:center; gap:8px; font:9px monospace; letter-spacing:.08em; color:#7dd9e7; text-transform:uppercase; }
+.simRow { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+.simInput { flex:1 1 110px; min-width:95px; padding:6px 9px; border-radius:7px; border:1px solid var(--k-border); background:#0b1220; color:#e8eef8; font:11px monospace; text-transform:uppercase; }
+.simInput:focus { outline:none; border-color:#54d8ed; }
+.simNum { width:62px; padding:5px 7px; border-radius:6px; border:1px solid var(--k-border); background:#0b1220; color:#dce7f8; font:10px monospace; }
+.simSelect { padding:5px 7px; border-radius:6px; border:1px solid var(--k-border); background:#0b1220; color:#dce7f8; font:10px monospace; }
+.simSideBtn { padding:6px 10px; border-radius:7px; font:10px monospace; font-weight:700; cursor:pointer; border:1px solid var(--k-border); background:#0b1220; color:#94a3b8; }
+.simBullActive { background:rgba(34,197,94,0.22); border-color:rgba(34,197,94,0.65); color:#86efac; }
+.simBearActive { background:rgba(239,68,68,0.22); border-color:rgba(239,68,68,0.65); color:#fca5a5; }
+.simField { display:inline-flex; align-items:center; gap:4px; font:10px monospace; color:#93a5bf; }
+.simSubmit { padding:6px 12px; border-radius:7px; font-size:11px; font-weight:700; cursor:pointer; border:1px solid rgba(84,216,237,0.55); background:rgba(56,213,229,0.18); color:#b0f3fa; }
+.simSubmit:hover:not(:disabled) { background:rgba(56,213,229,0.32); }
+.simSubmit:disabled { opacity:0.42; cursor:not-allowed; }
+.simTag { display:inline-block; margin-left:6px; padding:1px 5px; border-radius:4px; font:8px monospace; letter-spacing:.06em; background:rgba(56,213,229,0.16); border:1px solid rgba(56,213,229,0.45); color:#7dd9e7; vertical-align:middle; }

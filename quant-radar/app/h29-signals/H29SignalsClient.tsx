@@ -82,7 +82,18 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
       const res = await fetch("/api/h29-control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "MANUAL_TRADE", symbol: sym, side }),
+        body: JSON.stringify({
+          action: "MANUAL_TRADE",
+          symbol: sym,
+          side,
+          real_sim: true,
+          lots_mode: "1_lot",
+          max_spread_pct: 2.5,
+          disaster_sl_pct: -28,
+          opt_max_loss_pct: -25,
+          profit_lock: true,
+          strict_liquidity: true,
+        }),
       });
       const j = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);

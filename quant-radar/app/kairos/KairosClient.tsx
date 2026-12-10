@@ -28,10 +28,61 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
   const [now, setNow] = useState(asOf);
   const [ctrlBusy, setCtrlBusy] = useState<string | null>(null);
   const [ctrlMsg, setCtrlMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  const [simSym, setSimSym] = useState("");
+  const [simSide, setSimSide] = useState<"BULL" | "BEAR">("BULL");
+  const [simLotsMode, setSimLotsMode] = useState<"1_lot" | "budget">("1_lot");
+  const [simMaxSpread, setSimMaxSpread] = useState("2.5");
+  const [simDisasterSl, setSimDisasterSl] = useState("-28");
+  const [simOptGuard, setSimOptGuard] = useState("-25");
+  const [simProfitLock, setSimProfitLock] = useState(true);
+  const [simStrictLiq, setSimStrictLiq] = useState(true);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 15000); return () => window.clearInterval(timer); }, []);
   const { open, closed, realized, unrealized, health, skips } = useMemo(() => kairosSummary(activeFeed.events, engine), [activeFeed.events, engine]);
   const h29 = engine === "kairos_h29";
   const h29Killed = Boolean(health?.killed);
+
+  async function submitManualRealSim() {
+    if (ctrlBusy) return;
+    const sym = simSym.trim().toUpperCase().replace(/[^A-Z0-9&-]/g, "");
+    if (!sym) {
+      setCtrlMsg({ kind: "err", text: "Enter an F&O stock symbol (e.g. UPL, BPCL, DMART)." });
+      return;
+    }
+    const maxSpread = Number(simMaxSpread) || 2.5;
+    const disasterSl = Number(simDisasterSl) || -28;
+    const optGuard = Number(simOptGuard) || -25;
+    if (!window.confirm(`Simulate REAL-MONEY ${simSide} (${simSide === "BULL" ? "CE" : "PE"}) on ${sym}?\nSize: ${simLotsMode === "1_lot" ? "1 Lot" : "₹30k Budget"} · Spread ≤ ${maxSpread}% · Exch SL ${disasterSl}% · Opt Guard ${optGuard}% · Profit-Lock ${simProfitLock ? "ON" : "OFF"}`)) {
+      return;
+    }
+    setCtrlBusy("MANUAL_TRADE");
+    setCtrlMsg(null);
+    try {
+      const res = await fetch("/api/h29-control", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "MANUAL_TRADE",
+          symbol: sym,
+          side: simSide,
+          real_sim: true,
+          lots_mode: simLotsMode,
+          max_spread_pct: maxSpread,
+          disaster_sl_pct: disasterSl,
+          opt_max_loss_pct: optGuard,
+          profit_lock: simProfitLock,
+          strict_liquidity: simStrictLiq,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || `HTTP ${res.status}`);
+      setSimSym("");
+      setCtrlMsg({ kind: "ok", text: `Real-Sim ${sym} ${simSide} queued (${j.time_ist || "IST"}). VM2 fetches live Upstox Ask & arms 15s guards.` });
+    } catch (err) {
+      setCtrlMsg({ kind: "err", text: err instanceof Error ? err.message : "Manual forward-test order failed" });
+    } finally {
+      setCtrlBusy(null);
+    }
+  }
 
   async function sendH29Control(action: "TAKE_PROFIT" | "CLOSE_ALL" | "KILL_BOT" | "RESUME_BOT", signalId?: string) {
     if (ctrlBusy) return;
@@ -104,20 +155,70 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
       <section className={styles.panel} aria-label="Trade overview">
         <div className={styles.panelHeading}><span><Crosshair size={15}/>{open.length ? "Active position" : featured ? "Latest execution" : "Trade monitor"}</span><span className={styles.stateChip}>{open.length ? (netEngine ? text(mark?.cr_state ?? entry?.cr_state ?? "OPEN") : "OPEN") : featured ? "CLOSED" : "STANDBY"}</span></div>
         {featured ? <>
-          <div className={styles.positionTitle}><div><div className={styles.eyebrow}>{text(entry?.side ?? exit?.side)} · OPTION CONTRACT</div><h2>{text(entry?.name ?? exit?.name)}</h2><p>{entry?.expiry ? `Expiry ${text(entry.expiry)} · ` : ""}{exit ? text(exit.reason).replaceAll("_"," ").toLowerCase() : "Monitoring 5m spot runner stop & live bid"}</p></div><div className={`${styles.positionPnl} ${tone(tradePnl)}`}>{money(tradePnl)}<span>{exit ? (netEngine ? "REALIZED NET" : "REALIZED P&L") : (netEngine ? "OPEN NET" : "OPEN P&L")}</span></div></div>
-          <dl className={styles.tradeDetails}><Detail label="ENTRY / ASK">₹{fmt(entry?.entry ?? exit?.entry_fill)}</Detail><Detail label={exit ? "EXIT / BID" : "MARK / BID"}>₹{fmt(exit?.entry ?? mark?.entry)}</Detail><Detail label={h29 ? "5M SPOT STOP" : v2 ? "PREMIUM STOP" : "UNDERLYING STOP"}>{h29 ? text(mark?.stop_premium ?? exit?.stop_premium ?? entry?.stop_premium) : fmt(v2 ? (mark?.stop_premium ?? exit?.stop_premium ?? entry?.stop_premium) : entry?.u_stop)}</Detail><Detail label={v2 ? "QUANTITY / LOTS" : "QUANTITY"}>{v2 ? `${fmt(entry?.quantity ?? exit?.quantity,0)} / ${fmt(entry?.lots ?? exit?.lots,0)}` : fmt(entry?.lot ?? exit?.lot,0)}</Detail>{h29 && ((exit?.alt_pnl ?? mark?.alt_pnl) !== undefined) && <Detail label="PROFIT-LOCK A/B"><span className={tone(exit?.alt_pnl ?? mark?.alt_pnl)}>{money(exit?.alt_pnl ?? mark?.alt_pnl)}</span>{" · "}{(exit?.alt_closed ?? mark?.alt_closed) ? `${text(exit?.alt_reason ?? mark?.alt_reason).replaceAll("_"," ")} @ ₹${fmt(exit?.alt_fill ?? mark?.alt_fill)} (${text(exit?.alt_cut ?? mark?.alt_cut)})` : `Open (Opt peak +${fmt(exit?.alt_opt_peak_pct ?? mark?.alt_opt_peak_pct,1)}%)`}</Detail>}</dl>
+          <div className={styles.positionTitle}><div><div className={styles.eyebrow}>{text(entry?.side ?? exit?.side)} · OPTION CONTRACT{Boolean(entry?.real_sim ?? exit?.real_sim) && <span className={styles.simTag}>REAL-SIM · 15S GUARDS</span>}</div><h2>{text(entry?.name ?? exit?.name)}</h2><p>{entry?.expiry ? `Expiry ${text(entry.expiry)} · ` : ""}{exit ? text(exit.reason).replaceAll("_"," ").toLowerCase() : Boolean(entry?.real_sim) ? "15s live Upstox Bid/Spot monitor · Exch SL + Opt Guard active" : "Monitoring 5m spot runner stop & live bid"}</p></div><div className={`${styles.positionPnl} ${tone(tradePnl)}`}>{money(tradePnl)}<span>{exit ? (netEngine ? "REALIZED NET" : "REALIZED P&L") : (netEngine ? "OPEN NET" : "OPEN P&L")}</span></div></div>
+          <dl className={styles.tradeDetails}><Detail label="ENTRY / ASK">₹{fmt(entry?.entry ?? exit?.entry_fill)}{entry?.entry_spread_pct != null ? ` (${fmt(entry.entry_spread_pct, 1)}% sp)` : ""}</Detail><Detail label={exit ? "EXIT / BID" : "MARK / BID"}>₹{fmt(exit?.entry ?? mark?.entry)}{(exit?.opt_ret_pct ?? mark?.opt_ret_pct) != null ? ` (${fmt(exit?.opt_ret_pct ?? mark?.opt_ret_pct, 1)}%)` : ""}</Detail><Detail label={h29 ? (Boolean(entry?.real_sim ?? exit?.real_sim) ? "EXCH SL / GUARD" : "5M SPOT STOP") : v2 ? "PREMIUM STOP" : "UNDERLYING STOP"}>{h29 ? (Boolean(entry?.real_sim ?? exit?.real_sim) && entry?.exch_sl_px != null ? `₹${fmt(entry.exch_sl_px)} (${fmt(entry.disaster_sl_pct,0)}%) / ₹${fmt(entry.opt_guard_px)} (${fmt(entry.opt_max_loss_pct,0)}%)` : text(mark?.stop_premium ?? exit?.stop_premium ?? entry?.stop_premium)) : fmt(v2 ? (mark?.stop_premium ?? exit?.stop_premium ?? entry?.stop_premium) : entry?.u_stop)}</Detail><Detail label={v2 ? "QUANTITY / LOTS" : "QUANTITY"}>{v2 ? `${fmt(entry?.quantity ?? exit?.quantity,0)} / ${fmt(entry?.lots ?? exit?.lots,0)}` : fmt(entry?.lot ?? exit?.lot,0)}</Detail>{h29 && ((exit?.alt_pnl ?? mark?.alt_pnl) !== undefined) && <Detail label="PROFIT-LOCK A/B"><span className={tone(exit?.alt_pnl ?? mark?.alt_pnl)}>{money(exit?.alt_pnl ?? mark?.alt_pnl)}</span>{" · "}{(exit?.alt_closed ?? mark?.alt_closed) ? `${text(exit?.alt_reason ?? mark?.alt_reason).replaceAll("_"," ")} @ ₹${fmt(exit?.alt_fill ?? mark?.alt_fill)} (${text(exit?.alt_cut ?? mark?.alt_cut)})` : `Open (Opt peak +${fmt(exit?.alt_opt_peak_pct ?? mark?.alt_opt_peak_pct,1)}%)`}</Detail>}</dl>
           <div className={styles.executionTimeline}><span><span className={styles.timelineDot}/>Entered <b title={text(entry?.entry_at)}>{time(entry?.time)} IST</b></span><span className={styles.timelineLine}/><span><span className={`${styles.timelineDot} ${exit ? styles.closedDot : ""}`}/>{exit ? <>Exited <b title={text(exit.exit_at)}>{time(exit.time)} IST</b></> : <b>Position open</b>}</span></div>
           {mark?.quote_at != null && !exit && <p className={styles.quoteNote}>Latest quote: {text(mark.quote_at)}</p>}
         </> : <div className={styles.standby}><div className={styles.standbyIcon}><Crosshair size={29} strokeWidth={1.2}/></div><h2>No position this session</h2><p>{h29 ? "Waiting for a Kairos H29 v2 accepted breakout pullback (09:40–11:00 IST, Bars>PD ≥ 1, PB vs PD ≥ −0.20%, R.Fac ≥ 1.15 Top-20, Prime DTE ≥ 5)." : cr ? "Waiting for ★T1 or ★T2 Clean-Runner breakout signals (09:20–10:35 IST) with liquid ATM options (DTE ≥ 2, spread ≤ 5%)." : osprey ? "Waiting for an Osprey confirmation, a completed next cash candle, and sufficient option quote depth." : aurum ? "Waiting for an Aurum pullback confirmation, qualifying AI score and executable option depth. Entry window 09:45–11:00 IST." : ninth ? "Waiting for a fresh Irbis candidate, measured option quotes and an exact T+5 capture. Paper simulation only." : rusty ? "Waiting for a fresh Rusty confirmed-entry label with a completed cash candle and executable option depth." : v2 ? "Waiting for a fresh, confirmed Pallas signal that meets the AI selection and execution checks." : "Entries appear here when the Kairos engine publishes a trade."}</p><span>No qualifying signal means no trade.</span></div>}
       </section>
       {h29 && <section className={`${styles.panel} ${styles.aiPanel}`} aria-label="Kairos H29 execution policy">
-        <div className={styles.panelHeading}><span><BrainCircuit size={16}/>Kairos H29 v2</span><span className={styles.aiBadge}>{h29Killed ? "KILLED" : "1 AUTO + MANUAL"}</span></div>
+        <div className={styles.panelHeading}><span><BrainCircuit size={16}/>Kairos H29 v2 · Real-Money Sim</span><span className={styles.aiBadge}>{h29Killed ? "KILLED" : "1-LOT · 15S GUARDS"}</span></div>
         <dl className={styles.tradeDetails}>
           <Detail label="OPEN / TOTAL">{open.length} open / {slotsUsed} total</Detail>
           <Detail label="EXPIRY / DTE">{health?.expiry ? `${text(health.expiry)} (${text(health.dte)}d)` : "—"}</Detail>
           <Detail label="PASSING STOCKS"><Link href={`/h29-signals?date=${dateStr}`} style={{ color: "#34d399", textDecoration: "underline" }}>{text(health?.passing_count ?? 0)} · Watch / Manual Trade →</Link></Detail>
           <Detail label="LAST 5M CUT">{text(health?.last_cut || "Pre-market")}</Detail>
         </dl>
+        <div className={styles.simBox} aria-label="Manual real-money forward-test ticket">
+          <div className={styles.simHeader}>
+            <span>Manual Forward-Test Ticket (Live Ask/Bid)</span>
+            <span>All 4 Real-Money Guards Active</span>
+          </div>
+          <div className={styles.simRow}>
+            <input
+              type="text"
+              className={styles.simInput}
+              placeholder="F&O Symbol (e.g. UPL)"
+              value={simSym}
+              onChange={(e) => setSimSym(e.target.value.toUpperCase())}
+              disabled={h29Killed || ctrlBusy !== null}
+            />
+            <button type="button" className={`${styles.simSideBtn} ${simSide === "BULL" ? styles.simBullActive : ""}`} onClick={() => setSimSide("BULL")}>BULL CE</button>
+            <button type="button" className={`${styles.simSideBtn} ${simSide === "BEAR" ? styles.simBearActive : ""}`} onClick={() => setSimSide("BEAR")}>BEAR PE</button>
+            <button type="button" className={styles.simSubmit} disabled={h29Killed || ctrlBusy !== null || !simSym.trim()} onClick={submitManualRealSim}>
+              {ctrlBusy === "MANUAL_TRADE" ? "Simulating..." : "Sim Buy (Ask)"}
+            </button>
+          </div>
+          <div className={styles.simRow}>
+            <label className={styles.simField}>
+              Size
+              <select className={styles.simSelect} value={simLotsMode} onChange={(e) => setSimLotsMode(e.target.value as "1_lot" | "budget")}>
+                <option value="1_lot">1 Lot</option>
+                <option value="budget">₹30k Budget</option>
+              </select>
+            </label>
+            <label className={styles.simField}>
+              Spread≤
+              <input type="number" step="0.5" min="0.5" max="10" className={styles.simNum} value={simMaxSpread} onChange={(e) => setSimMaxSpread(e.target.value)} />%
+            </label>
+            <label className={styles.simField}>
+              ExchSL
+              <input type="number" step="1" min="-60" max="-5" className={styles.simNum} value={simDisasterSl} onChange={(e) => setSimDisasterSl(e.target.value)} />%
+            </label>
+            <label className={styles.simField}>
+              OptGuard
+              <input type="number" step="1" min="-50" max="-5" className={styles.simNum} value={simOptGuard} onChange={(e) => setSimOptGuard(e.target.value)} />%
+            </label>
+            <label className={styles.simField}>
+              <input type="checkbox" checked={simProfitLock} onChange={(e) => setSimProfitLock(e.target.checked)} />
+              +25% Lock
+            </label>
+            <label className={styles.simField}>
+              <input type="checkbox" checked={simStrictLiq} onChange={(e) => setSimStrictLiq(e.target.checked)} />
+              Strict Liq
+            </label>
+          </div>
+        </div>
         <div className={styles.h29Controls} role="group" aria-label="Kairos H29 live controls">
           <button
             type="button"
@@ -157,10 +258,10 @@ export default function KairosClient({ events, engine, dateStr, asOf, feedError 
         </div>
         {ctrlMsg && <p className={ctrlMsg.kind === "ok" ? styles.ctrlOk : styles.ctrlErr} role="status">{ctrlMsg.text}</p>}
         <div className={styles.rules}>
-          <span><ShieldCheck size={13}/>Compulsory PDH/PDL + Clear-3D · Bars&gt;PD ≥ 1 · PB vs PD ≥ −0.20%</span>
-          <span><Crosshair size={13}/>R.Fac ≥ 1.15 (Top-20) · OI Wall ≥ 1.0% · OI Flow &gt; 0 · Clean ST(10,1) · 09:40–11:00</span>
-          <span><Activity size={13}/>5m Spot Exit: −0.55% close SL · −1.00% hard · Current Runner Trail vs Profit-Lock A/B (tighter spot + +25% opt lock)</span>
-          <span><Clock3 size={13}/>Prime DTE ≥ 5 · ATM→ITM1→OTM1 · vol ≥ 1 lot · spread ≤ 5% · ₹30k budget (₹45k 1-lot cap) · Net after charges</span>
+          <span><ShieldCheck size={13}/>Compulsory PDH/PDL + Clear-3D · Bars&gt;PD ≥ 1 · PB vs PD ≥ −0.20% · R.Fac ≥ 1.15 (Top-20)</span>
+          <span><Crosshair size={13}/>OI Wall ≥ 1.0% · OI Flow &gt; 0 · Clean ST(10,1) · 09:40–11:00 Auto + Anytime Manual Forward-Test</span>
+          <span><Activity size={13}/>15s Intrabar Real-Money Guards: Exch SL −28% · Opt Guard −25% · Live Spot Hard SL −1.00% · +25% Opt Lock</span>
+          <span><Clock3 size={13}/>Real-Money Liquidity: 1 Lot · Spread ≤ 2.5% · Prime DTE ≥ 5 · ATM→ITM1→OTM1 · Live Ask/Bid + NSE charges</span>
         </div>
         {lastDecision && <p className={styles.aiNote}>Latest decision {text(lastDecision.symbol)} · {text(lastDecision.cut)}: {text(lastDecision.reason)}</p>}
         {lastSkip && <p className={styles.aiNote}>Latest skip {text(lastSkip.name)} · {time(lastSkip.time)} IST: {text(lastSkip.reason)}</p>}
