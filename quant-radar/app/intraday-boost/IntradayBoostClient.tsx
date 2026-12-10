@@ -583,7 +583,11 @@ export default function IntradayBoostClient({
                     Move %{f.sort === "move" ? (f.descending ? " ↓" : " ↑") : ""}
                   </button>
                 </th>
-                <th className="num">Peak @</th>
+                <th className="num">
+                  <button type="button" className={`sort ${f.sort === "rvol" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "rvol", descending: f.sort === "rvol" ? !f.descending : true })}>
+                    RVOL{f.sort === "rvol" ? (f.descending ? " ↓" : " ↑") : ""}
+                  </button>
+                </th>
                 <th className="num">
                   <button type="button" className={`sort ${f.sort === "oiBias" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "oiBias", descending: f.sort === "oiBias" ? !f.descending : true })}>
                     OI Bias{f.sort === "oiBias" ? (f.descending ? " ↓" : " ↑") : ""}
@@ -672,7 +676,18 @@ export default function IntradayBoostClient({
                         )}
                       </td>
                       <td className={`num ${(r.move ?? 0) >= 0 ? "positive" : "negative"}`}>{pct(r.move)}</td>
-                      <td className="num muted-val">{r.peakCut || "—"}</td>
+                      <td className="num">
+                        {r.rvol !== null ? (
+                          <span
+                            className={`rfac-pill ${r.rvol >= 5 ? "extreme" : r.rvol >= 3 ? "hot" : r.rvol >= 2 ? "boost" : ""}`}
+                            title={`5m Relative Volume (${r.rvolSamples ? `${r.rvolSamples}d slot avg` : "slot avg"})${r.peakCut ? ` · Peak @ ${r.peakCut}` : ""}`}
+                          >
+                            {r.rvol.toFixed(1)}×
+                          </span>
+                        ) : (
+                          <span className="muted-val">—</span>
+                        )}
+                      </td>
                       <td className="num">{fmt(r.oiBias)}</td>
                       <td className="num">
                         {(() => {

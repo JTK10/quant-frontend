@@ -28,12 +28,21 @@ assert.ok(rvolRoute.includes("on_deck") && rvolRoute.includes("sectors"), "/api/
 const navSrc = fs.readFileSync(path.join(root, "components", "NavSidebar.tsx"), "utf8");
 assert.ok(navSrc.includes('href: "/r29-signals"'), "NavSidebar must include /r29-signals link");
 
-// 5. Kairos page & client wire kairos_r29 tab and /api/r29-control
+// 5. Kairos page exposes ONLY Kairos H29, Kairos R29, and Manual Trade tabs
 const kPage = fs.readFileSync(path.join(root, "app", "kairos", "page.tsx"), "utf8");
-assert.ok(kPage.includes("['kairos_r29','Kairos R29']"), "Kairos page must expose Kairos R29 tab");
-assert.ok(kPage.includes("['kairos29','Kairos 29']"), "Kairos page must keep legacy Kairos 29 tab untouched");
+assert.ok(kPage.includes('["kairos_h29", "Kairos H29"]'), "Kairos page must expose Kairos H29 tab");
+assert.ok(kPage.includes('["kairos_r29", "Kairos R29"]'), "Kairos page must expose Kairos R29 tab");
+assert.ok(kPage.includes('["manual", "Manual Trade"]'), "Kairos page must expose Manual Trade tab");
+for (const legacy of ["kairos_cr", "kairos29", "kairos10", "kairos9", "kairos2", "kairos_rusty"]) {
+  assert.ok(!kPage.includes(`"${legacy}"`) && !kPage.includes(`'${legacy}'`), `Kairos page must remove legacy tab ${legacy}`);
+}
 const kClient = fs.readFileSync(path.join(root, "app", "kairos", "KairosClient.tsx"), "utf8");
-assert.ok(kClient.includes('"/api/r29-control"'), "KairosClient must route kairos_r29 controls to /api/r29-control");
+assert.ok(kClient.includes('"/api/r29-control"') && kClient.includes('"/api/h29-control"'), "KairosClient must route controls to /api/h29-control and /api/r29-control");
+
+// 5b. Intraday Boost replaced Peak @ column with sortable RVOL column
+const ibClient = fs.readFileSync(path.join(root, "app", "intraday-boost", "IntradayBoostClient.tsx"), "utf8");
+assert.ok(!ibClient.includes(">Peak @<"), "Intraday Boost must remove Peak @ column header");
+assert.ok(ibClient.includes('sort: "rvol"') && ibClient.includes("r.rvol.toFixed(1)"), "Intraday Boost must render sortable RVOL column");
 
 // 6. R29 Signals page & client wire Manual Trade -> /api/r29-control & live-only polling
 const r29Client = fs.readFileSync(path.join(root, "app", "r29-signals", "R29SignalsClient.tsx"), "utf8");
