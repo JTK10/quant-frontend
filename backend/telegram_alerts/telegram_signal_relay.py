@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 IST = ZoneInfo('Asia/Kolkata')
 ROOT = Path(os.environ.get('TELEGRAM_RELAY_ROOT', '/home/ubuntu/telegram-signals'))
 KAIROS_H29_DIR = Path(os.environ.get('KAIROS_H29_DATA_DIR', '/home/ubuntu/ocelot/kairos_h29_data'))
+KAIROS_R29_DIR = Path(os.environ.get('KAIROS_R29_DATA_DIR', '/home/ubuntu/ocelot/kairos_r29_data'))
 NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/nifty_h29_data'))
 RVOL_SURGE_DIR = Path(os.environ.get('RVOL_SURGE_DATA_DIR', '/home/ubuntu/ocelot/rvol_surge_data'))
 MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
@@ -287,12 +288,24 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
         tags = []
         if ob_cnt == 0:
             tags.append('0-OB Clear Sky')
+        if sig.get('pd_broken') is True:
+            tags.append('PDH/PDL✓')
+        if sig.get('gc_in') is True:
+            tags.append('Green Ch✓')
         if is_num(z) and float(z) >= 3.0:
             tags.append(f'Z {float(z):.2f}')
         if is_num(rk) and int(rk) <= 10:
             tags.append(f'Top {int(rk)} R.Fac')
 
-        tier_hdr = "⚡ RVOL SURGE SUPER A+" if (ob_cnt == 0 and is_num(z) and float(z) >= 3.0) else "⚡ RVOL SURGE A+"
+        is_prime = bool(sig.get('prime_10cr'))
+        is_aplus10 = bool(sig.get('aplus_10cr'))
+        if is_prime:
+            tier_hdr = "★ R29 PRIME ₹10Cr+"
+        elif is_aplus10:
+            tier_hdr = "⚡ R29 A+ FRESH ₹10Cr+"
+        else:
+            tier_hdr = "⚡ RVOL SURGE SUPER A+" if (ob_cnt == 0 and is_num(z) and float(z) >= 3.0) else "⚡ RVOL SURGE A+"
+
         lines = [
             f"{tier_hdr} · {sym} ({side})",
             f"Bar {bar_hm} (Confirmed {cut} IST)" + (f" · Entry ₹{float(entry):,.2f}" if is_num(entry) else ""),
@@ -306,6 +319,8 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
             rv_parts.append(f"Z {float(z):.2f}")
         if is_num(surge):
             rv_parts.append(f"{float(surge):.1f}x base")
+        if is_num(sig.get('turn_cr')):
+            rv_parts.append(f"₹{float(sig['turn_cr']):.1f}Cr/5m")
         if rv_parts:
             lines.append(" · ".join(rv_parts))
         ctx_parts = []
@@ -313,21 +328,94 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
             ctx_parts.append(f"R.Fac {float(rfac):.2f}" + (f" (#{int(rk)})" if is_num(rk) else ""))
         if is_num(body):
             ctx_parts.append(f"Body {float(body):.2f}")
+        if sig.get('sec_name') and is_num(sig.get('sec_score')):
+            ctx_parts.append(f"{sig['sec_name']} {float(sig['sec_score']):+.2f}")
+        if is_num(sig.get('atm_spread_pct')):
+            ctx_parts.append(f"ATM Sp {float(sig['atm_spread_pct']):.1f}%")
+        if is_num(sig.get('oi_flow')):
+            ctx_parts.append(f"OI {float(sig['oi_flow']):+.1f}")
         if tags:
             ctx_parts.append(" · ".join(tags))
         if ctx_parts:
             lines.append(" · ".join(ctx_parts))
         if is_num(sl_px) and is_num(t1_px) and is_num(t2_px):
-            lines.append(f"Ref SL(-0.75%) ₹{float(sl_px):,.2f} · T1(+1.5%) ₹{float(t1_px):,.2f} · T2(+2.0%) ₹{float(t2_px):,.2f}")
-        lines.append("https://quant-radar-ai.vercel.app/intraday-boost")
+            lines.append(f"Ref SL(-0.75%) ₹{float(sl_px):,.2f} · T1(+1.0%) ₹{float(t1_px):,.2f} · T2(+2.0%) ₹{float(t2_px):,.2f}")
+        lines.append("https://quant-radar-ai.vercel.app/r29-signals" if (is_prime or is_aplus10) else "https://quant-radar-ai.vercel.app/intraday-boost")
         alerts.append({'id': f'rvolsurge|{today}|{sym}|{side}', 'issued': issued, 'text': "\n".join(lines)})
     return alerts
 
 
+def kairos_r29_entry_alerts(state_doc, now, enabled_at):
+    """Alert once per Kairos R29 option ENTRY (auto PRIME Rs 10Cr+ or manual)."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    positions = state_doc.get('positions')
+    if not isinstance(positions, list):
+        return []
+
+    alerts = []
+    for pos in positions[:50]:
+        if not isinstance(pos, dict):
+            continue
+        sig_id = str(pos.get('signal_id') or '').strip()
+        sym = str(pos.get('symbol') or '').strip().upper()
+        side = str(pos.get('side') or '').strip().upper()
+        entry_cut = str(pos.get('entry_cut') or '').strip()[:5]
+        if not sig_id or not sym or side not in ('BULL', 'BEAR'):
+            continue
+        issued = cut_epoch(today, entry_cut)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        origin = str(pos.get('origin') or 'auto').upper()
+        contract = str(pos.get('contract_name') or f"{sym} {pos.get('strike', '')} {pos.get('leg', '')}").strip()
+        stype = str(pos.get('strike_type') or 'ATM').upper()
+        fill = pos.get('entry_fill')
+        qty = pos.get('quantity')
+        lots = pos.get('lots')
+        cap = pos.get('capital_used')
+        spot = pos.get('entry_spot')
+        turn_cr = pos.get('turn_cr')
+        rvol = pos.get('rvol')
+        rfac = pos.get('rfac')
+
+        lines = [
+            f"★ KAIROS R29 · ENTRY ({origin})",
+            f"{contract} ({stype}) · {entry_cut} IST",
+        ]
+        fill_parts = []
+        if is_num(fill):
+            fill_parts.append(f"Fill ₹{float(fill):.2f}")
+        if is_num(qty) and is_num(lots):
+            fill_parts.append(f"Qty {int(qty)} ({int(lots)} lot{'s' if int(lots) != 1 else ''})")
+        if is_num(cap):
+            fill_parts.append(f"Cap ₹{float(cap):,.0f}")
+        if fill_parts:
+            lines.append(" · ".join(fill_parts))
+        meta_parts = []
+        if is_num(spot):
+            meta_parts.append(f"Spot ₹{float(spot):,.2f}")
+        if is_num(turn_cr):
+            meta_parts.append(f"₹{float(turn_cr):.1f}Cr/5m")
+        if is_num(rvol):
+            meta_parts.append(f"RVOL {float(rvol):.1f}x")
+        if is_num(rfac):
+            meta_parts.append(f"R.Fac {float(rfac):.2f}")
+        if meta_parts:
+            lines.append(" · ".join(meta_parts))
+        lines.append("https://quant-radar-ai.vercel.app/kairos?engine=kairos_r29")
+        alerts.append({'id': f'r29entry|{today}|{sig_id}', 'issued': issued, 'text': "\n".join(lines)})
+    return alerts
+
+
 class Relay:
-    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR):
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR):
         self.root = Path(root)
         self.kairos_dir = Path(kairos_dir)
+        self.kairos_r29_dir = Path(kairos_r29_dir)
         self.nifty_dir = Path(nifty_dir)
         self.rvol_surge_dir = Path(rvol_surge_dir)
         if persist:
@@ -409,13 +497,21 @@ class Relay:
         except Exception as exc:
             errors['nifty_h29'] = type(exc).__name__
 
-        # 3. Dynamic RVOL Surge A+ Confirmed (from local rvol_surge_data/YYYY-MM-DD.json)
+        # 3. Dynamic RVOL Surge / R29 Signals Confirmed (from local rvol_surge_data/YYYY-MM-DD.json)
         try:
             rs_state = read_state_file(self.rvol_surge_dir / f'{today}.json')
             if rs_state:
                 alerts.extend(rvol_surge_alerts(rs_state, now, cutoff))
         except Exception as exc:
             errors['rvol_surge'] = type(exc).__name__
+
+        # 4. Kairos R29 Entry (from local kairos_r29_data/state_YYYY-MM-DD.json)
+        try:
+            kr29_state = read_state_file(self.kairos_r29_dir / f'state_{today}.json')
+            if kr29_state:
+                alerts.extend(kairos_r29_entry_alerts(kr29_state, now, cutoff))
+        except Exception as exc:
+            errors['kairos_r29'] = type(exc).__name__
 
         for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
@@ -425,7 +521,7 @@ class Relay:
             'date': today,
             'checked_at': datetime.fromtimestamp(now, IST).isoformat(),
             'status': 'READY' if not errors else 'READ_ERROR',
-            'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal, RVOL Surge A+',
+            'policy': 'ONLY H29 Signals, Kairos H29 Entry, Nifty H29 Signal, R29 Signals A+/PRIME, Kairos R29 Entry',
             'errors': errors or None,
             'seen': len(self.state['seen']),
             'delivery_statuses': {

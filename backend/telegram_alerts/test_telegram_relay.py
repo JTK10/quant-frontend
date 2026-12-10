@@ -11,6 +11,7 @@ from telegram_signal_relay import (
     Relay,
     h29_signals_alerts,
     kairos_h29_entry_alerts,
+    kairos_r29_entry_alerts,
     nifty_h29_alerts,
     rvol_surge_alerts,
 )
@@ -132,6 +133,38 @@ class H29RelayTests(unittest.TestCase):
         self.assertIn('RVOL SURGE SUPER A+ · SRF (BULL)', alerts[0]['text'])
         self.assertIn('0-OB Clear Sky', alerts[0]['text'])
         self.assertIn('/intraday-boost', alerts[0]['text'])
+
+    def test_r29_prime_and_kairos_r29_entry_alerts(self):
+        r29_doc = {
+            'date': self.day,
+            'confirmed': [{
+                'sym': 'BOSCHLTD', 'side': 'BULL', 'bar_hm': '09:50', 'cut': '09:55',
+                'entry': 3000.0, 'rvol': 11.2, 'p97': 5.8, 'z': 3.2, 'surge': 4.0,
+                'rfac': 1.55, 'rfac_rank': 3, 'body': 0.95, 'ob_cnt': 0, 'a_plus': True,
+                'prime_10cr': True, 'aplus_10cr': True, 'turn_cr': 16.4, 'pd_broken': True, 'gc_in': True,
+                'sec_name': 'AUTO', 'sec_score': 0.72, 'atm_spread_pct': 0.8, 'oi_flow': 12.5,
+                'sl_px': 2977.5, 't1_px': 3030.0, 't2_px': 3060.0,
+            }],
+        }
+        alerts = rvol_surge_alerts(r29_doc, self.now, self.enabled)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn('★ R29 PRIME ₹10Cr+ · BOSCHLTD (BULL)', alerts[0]['text'])
+        self.assertIn('/r29-signals', alerts[0]['text'])
+
+        kr_doc = {
+            'date': self.day,
+            'positions': [{
+                'signal_id': 'r29-2026-12-08-BOSCHLTD-BULL-auto-1', 'origin': 'auto',
+                'symbol': 'BOSCHLTD', 'side': 'BULL', 'leg': 'CE', 'strike': 3000.0, 'strike_type': 'ATM',
+                'contract_name': 'BOSCHLTD 3000 CE', 'entry_cut': '09:55', 'entry_spot': 3000.0,
+                'entry_fill': 101.0, 'lots': 1, 'quantity': 25, 'capital_used': 2525.0,
+                'turn_cr': 16.4, 'rvol': 11.2, 'rfac': 1.55,
+            }],
+        }
+        e_alerts = kairos_r29_entry_alerts(kr_doc, self.now, self.enabled)
+        self.assertEqual(len(e_alerts), 1)
+        self.assertIn('★ KAIROS R29 · ENTRY (AUTO)', e_alerts[0]['text'])
+        self.assertIn('/kairos?engine=kairos_r29', e_alerts[0]['text'])
 
     def test_poll_reads_only_three_h29_streams_and_deduplicates(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,17 +1,22 @@
-"""Dynamic Cross-Sectional RVOL Surge (P >= 97, Log-MAD Z-score) live engine for VM2 (ocelot.service).
+"""Dynamic Cross-Sectional RVOL Surge + R29 Signals Engine (P >= 97, Log-MAD Z-score) for VM2 (ocelot.service).
 
 Zero external dependencies (stdlib only, uses ocelot's existing httpx AsyncClient).
 Fail-open, bounded atomic JSON state in rvol_surge_data/YYYY-MM-DD.json.
 
 Two live modes:
   1. 5m Confirmed (`on_cut`): runs on every 5m cut (09:35..12:35 for bars 09:30..12:30,
-     plus MTM/MFE/MAE tracking through 15:25). Stamps inline badges onto the Rusty
-     snapshot before publish_rusty, writes local state (read by telegram-signals.service
-     for A+ alerts), and publishes compact ORDS doc `source="rvol_surge"`.
+     plus MTM/MFE/MAE tracking through 15:25). Computes all proven R29 Elite Runner
+     filters (PDH/PDL Break, Anti-Top Run3 <= 0.80%, Green Channel EMA9 +/- 1.25*ATR14,
+     5m Cash Turnover >= Rs 10Cr, Sector Mean R.Fac >= 0.40, live ATM Option Spread/OI/IV,
+     Leading Sectors leaderboard, Coiling On-Deck watchboard), stamps inline badges onto
+     the Rusty snapshot before publish_rusty, writes local state (read by
+     telegram-signals.service and kairos_r29_live.py), and publishes compact ORDS doc
+     `source="rvol_surge"`.
   2. Per-Tick Forming (`tick_forming`): runs inside ocelot's 15s idle loop (09:30..12:30)
-     after 60s elapsed in the forming 5m bar. Polls VM1 chart-stream `/active-bars`
-     (~10 KB), computes pace-projected cross-sectional P97 & Z_rvol, updates local state,
-     and publishes compact ORDS doc `source="rvol_surge_live"`.
+     after 60s elapsed in the forming 5m bar (with Raw RVOL >= 2.5x noise guard).
+     Polls VM1 chart-stream `/active-bars` (~10 KB), computes pace-projected
+     cross-sectional P97 & Z_rvol + full R29 badges, updates local state, and publishes
+     compact ORDS doc `source="rvol_surge_live"`.
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ from typing import Any
 
 IST = timezone(timedelta(hours=5, minutes=30))
 ROOT = Path(os.environ.get("RVOL_SURGE_DATA_DIR", str(Path(__file__).with_name("rvol_surge_data"))))
+PB_DIR = Path(os.environ.get("RUSTY_PB_DATA_DIR", "/home/ubuntu/ocelot/rusty_pullback_data"))
 VM1_ACTIVE_BARS_URL = os.environ.get("VM1_ACTIVE_BARS_URL", "https://140.238.241.210.sslip.io/active-bars")
 
 WINDOW_START = "09:30"
@@ -36,15 +42,46 @@ BODY_MIN = 0.80
 BAR_RET_MIN_PCT = 0.30
 DIST_EXT_MAX_PCT = 0.25
 RFAC_MIN = 1.0
+
+# Proven R29 Elite Runner structural filters (6-month walk-forward validated)
+ANTI_TOP_MAX_RUN3_PCT = 0.80
+PRIME_MIN_TURN_CR = 10.0
+PRIME_MIN_SEC_SCORE = 0.40
+GC_EMA_LEN = 9
+GC_ATR_LEN = 14
+GC_MULT = 1.25
+OPT_TIGHT_SPREAD_PCT = 1.50
+
 FORMING_MIN_ELAPSED = 60
 FORMING_MAX_ELAPSED = 285
-FORMING_RAW_RVOL_MIN = 1.5
+FORMING_RAW_RVOL_MIN = 2.5
 FORMING_MIN_BARS = 30
 MAX_CONFIRMED_PER_DAY = 60
 MAX_FORMING_ITEMS = 12
+MAX_ON_DECK_ITEMS = 10
 SL_PCT = 0.75
-T1_PCT = 1.50
+T1_PCT = 1.00
 T2_PCT = 2.00
+
+BROAD_INDICES = frozenset({"NIFTY 50", "SENSEX", "NIFTY MID SELECT"})
+
+# Fallback compact thematic sector map when running standalone tests outside VM2 /home/ubuntu/ocelot
+_FALLBACK_SECTORS: dict[str, list[str]] = {
+    "METAL": ["NMDC", "ADANIENT", "NATIONALUM", "TATASTEEL", "HINDZINC", "HINDALCO", "VEDL", "SAIL", "APLAPOLLO", "JINDALSTEL", "JSWSTEEL"],
+    "PSU BANK": ["UNIONBANK", "CANBK", "PNB", "INDIANB", "BANKBARODA", "SBIN", "BANKINDIA"],
+    "REALTY": ["NBCC", "GODREJPROP", "PRESTIGE", "DLF", "OBEROIRLTY", "PHOENIXLTD", "LODHA"],
+    "ENERGY": ["OIL", "BLUESTARCO", "POWERGRID", "SUZLON", "ONGC", "IREDA", "INOXWIND", "PETRONET", "WAAREEENER", "BDL", "TATAPOWER", "ADANIENSOL", "MAZDOCK", "COALINDIA", "GAIL", "RELIANCE", "GVT&D", "IOC", "CGPOWER", "ABB", "GMRAIRPORT", "PREMIERENE", "BHEL", "BPCL", "NHPC", "JSWENERGY", "ADANIPOWER", "POWERINDIA", "HINDPETRO", "NTPC", "SOLARINDS", "ADANIGREEN", "SIEMENS"],
+    "AUTO": ["FORCEMOT", "HYUNDAI", "SONACOMS", "BHARATFORG", "EICHERMOT", "MARUTI", "UNOMINDA", "HEROMOTOCO", "TMPV", "TVSMOTOR", "M&M", "BOSCHLTD", "MOTHERSON", "TIINDIA", "ASHOKLEY", "BAJAJ-AUTO"],
+    "IT": ["TECHM", "PERSISTENT", "TATAELXSI", "KAYNES", "NAUKRI", "COFORGE", "HCLTECH", "WIPRO", "KPITTECH", "LTM", "CAMS", "MPHASIS", "INFY", "TCS", "OFSS"],
+    "PHARMA": ["BIOCON", "SUNPHARMA", "LUPIN", "MANKIND", "FORTIS", "GLENMARK", "ZYDUSLIFE", "AUROPHARMA", "LAURUSLABS", "CIPLA", "TORNTPHARM", "ALKEM", "DRREDDY", "DIVISLAB"],
+    "PVT BANK": ["RBLBANK", "ICICIBANK", "IDFCFIRSTB", "INDUSINDBK", "HDFCBANK", "BANDHANBNK", "AXISBANK", "KOTAKBANK", "FEDERALBNK", "YESBANK"],
+    "BANK": ["UNIONBANK", "CANBK", "PNB", "ICICIBANK", "IDFCFIRSTB", "BANKBARODA", "INDUSINDBK", "HDFCBANK", "AUBANK", "SBIN", "AXISBANK", "KOTAKBANK", "FEDERALBNK", "YESBANK"],
+    "FIN SERVICE": ["PNBHOUSING", "MANAPPURAM", "HDFCLIFE", "CHOLAFIN", "IRFC", "IEX", "SBILIFE", "ICICIBANK", "ICICIPRULI", "MFSL", "HDFCAMC", "SHRIRAMFIN", "HDFCBANK", "LICHSGFIN", "ABCAPITAL", "POLICYBZR", "BAJAJFINSV", "MUTHOOTFIN", "SBIN", "LICI", "PFC", "BAJFINANCE", "SBICARD", "KFINTECH", "AXISBANK", "CDSL", "ICICIGI", "MOTILALOFS", "PAYTM", "RECLTD", "KOTAKBANK", "ANGELONE", "BAJAJHLDNG", "JIOFIN", "MAXHEALTH", "BSE", "LTF", "MCX"],
+    "FMCG": ["DABUR", "UNITDSPR", "VBL", "KALYANKJIL", "ITC", "DMART", "NESTLEIND", "RADICO", "TATACONSUM", "SWIGGY", "GODREJCP", "GODFRYPHLP", "PATANJALI", "MARICO", "NYKAA", "ETERNAL", "BRITANNIA", "COLPAL", "HINDUNILVR", "SUPREMEIND", "VMM"],
+    "CEMENT": ["DALBHARAT", "ULTRACEMCO", "AMBUJACEM", "SHREECEM"],
+}
+
+_SECTOR_CACHE: tuple[dict[str, list[str]], dict[str, list[str]]] | None = None
 
 _state: dict[str, Any] = {
     "day": None,
@@ -52,8 +89,13 @@ _state: dict[str, Any] = {
     "confirmed_syms": {},
     "forming": [],
     "forming_meta": {},
+    "on_deck": [],
+    "sectors": [],
     "regime": {},
     "debug": {},
+    "bar_hist": {},
+    "opt_cache": {},
+    "iv_open": {},
     "last_forming_pub_ts": 0.0,
     "last_forming_sig": "",
     "last_forming_poll_ts": 0.0,
@@ -62,6 +104,37 @@ _state: dict[str, Any] = {
 
 def _finite(v: Any) -> bool:
     return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _load_sectors() -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """Return (thematic_sec_to_syms, sym_to_thematic_secs)."""
+    global _SECTOR_CACHE
+    if _SECTOR_CACHE is not None:
+        return _SECTOR_CACHE
+    raw: dict[str, list[str]] | None = None
+    try:
+        import sectors as sec_mod  # VM2 /home/ubuntu/ocelot/sectors.py
+        if isinstance(getattr(sec_mod, "SECTORS", None), dict):
+            raw = sec_mod.SECTORS
+    except Exception:
+        raw = None
+    if not raw:
+        raw = _FALLBACK_SECTORS
+
+    sec_to_syms: dict[str, list[str]] = {}
+    sym_to_secs: dict[str, list[str]] = {}
+    for sec, syms in raw.items():
+        sec_u = str(sec).strip().upper()
+        if sec_u in BROAD_INDICES:
+            continue
+        clean = [str(s).strip().upper() for s in (syms or []) if str(s).strip()]
+        if not clean:
+            continue
+        sec_to_syms[sec_u] = clean
+        for s in clean:
+            sym_to_secs.setdefault(s, []).append(sec_u)
+    _SECTOR_CACHE = (sec_to_syms, sym_to_secs)
+    return _SECTOR_CACHE
 
 
 def _save_atomic(path: Path, data: dict) -> None:
@@ -79,6 +152,38 @@ def _save_atomic(path: Path, data: dict) -> None:
     os.replace(tmp, path)
 
 
+def _seed_bar_hist_from_pb(day: str, pb_dir: Path = PB_DIR) -> dict[str, dict[str, tuple[float, float, float, float, float]]]:
+    """Fail-open seed of today's completed 5m bars on midday restart from rusty_pullback_data."""
+    out: dict[str, dict[str, tuple[float, float, float, float, float]]] = {}
+    p = pb_dir / f"v2_{day}.json"
+    if not p.exists():
+        return out
+    try:
+        if p.stat().st_size > 15_000_000:
+            return out
+        raw = json.loads(p.read_text(encoding="utf-8"))
+        bars_map = raw.get("bars") if isinstance(raw, dict) else None
+        if not isinstance(bars_map, dict):
+            return out
+        for sym, blist in bars_map.items():
+            if not isinstance(blist, list):
+                continue
+            sym_u = str(sym).strip().upper()
+            bdict: dict[str, tuple[float, float, float, float, float]] = {}
+            for b in blist:
+                if isinstance(b, (list, tuple)) and len(b) >= 5:
+                    hm = str(b[0])[:5]
+                    o, h, l, c = b[1], b[2], b[3], b[4]
+                    v = b[5] if len(b) > 5 and _finite(b[5]) else 0.0
+                    if "09:15" <= hm <= "15:25" and all(_finite(x) and float(x) > 0 for x in (o, h, l, c)):
+                        bdict[hm] = (float(o), float(h), float(l), float(c), float(v))
+            if bdict:
+                out[sym_u] = bdict
+    except Exception:
+        return {}
+    return out
+
+
 def _load_day_state(day: str, root: Path = ROOT) -> None:
     if _state["day"] == day:
         return
@@ -87,14 +192,19 @@ def _load_day_state(day: str, root: Path = ROOT) -> None:
     _state["confirmed_syms"] = {}
     _state["forming"] = []
     _state["forming_meta"] = {}
+    _state["on_deck"] = []
+    _state["sectors"] = []
     _state["regime"] = {}
     _state["debug"] = {}
+    _state["bar_hist"] = _seed_bar_hist_from_pb(day)
+    _state["opt_cache"] = {}
+    _state["iv_open"] = {}
     _state["last_forming_pub_ts"] = 0.0
     _state["last_forming_sig"] = ""
     _state["last_forming_poll_ts"] = 0.0
 
     p = root / f"{day}.json"
-    if p.exists() and p.stat().st_size <= 500_000:
+    if p.exists() and p.stat().st_size <= 800_000:
         try:
             saved = json.loads(p.read_text(encoding="utf-8"))
             if isinstance(saved, dict) and saved.get("date") == day:
@@ -112,6 +222,10 @@ def _load_day_state(day: str, root: Path = ROOT) -> None:
                     _state["forming"] = saved["forming"][:MAX_FORMING_ITEMS]
                 if isinstance(saved.get("forming_meta"), dict):
                     _state["forming_meta"] = saved["forming_meta"]
+                if isinstance(saved.get("on_deck"), list):
+                    _state["on_deck"] = saved["on_deck"][:MAX_ON_DECK_ITEMS]
+                if isinstance(saved.get("sectors"), list):
+                    _state["sectors"] = saved["sectors"][:15]
                 if isinstance(saved.get("debug"), dict):
                     _state["debug"] = saved["debug"]
         except Exception:
@@ -129,8 +243,228 @@ def _state_doc(day: str, now_ts: float | None = None) -> dict:
         "confirmed": _state["confirmed"],
         "forming": _state["forming"],
         "forming_meta": _state["forming_meta"],
+        "on_deck": _state["on_deck"],
+        "sectors": _state["sectors"],
         "debug": _state["debug"],
     }
+
+
+def _record_bar_hist(candles: dict | None, expected_hm: str) -> None:
+    if not isinstance(candles, dict):
+        return
+    bh = _state["bar_hist"]
+    for sym, cnd in candles.items():
+        if not isinstance(cnd, dict):
+            continue
+        hm = str(cnd.get("time") or expected_hm)[:5]
+        if not ("09:15" <= hm <= "15:25"):
+            continue
+        o, h, l, c = cnd.get("open"), cnd.get("high"), cnd.get("low"), cnd.get("close")
+        v = cnd.get("volume", 0.0)
+        if not all(_finite(x) and float(x) > 0 for x in (o, h, l, c)):
+            continue
+        sym_u = str(sym).strip().upper()
+        bh.setdefault(sym_u, {})[hm] = (float(o), float(h), float(l), float(c), float(v) if _finite(v) else 0.0)
+
+
+def _compute_run3(bar_hist: dict, sym: str, bar_hm: str, cur_open: float, side: str) -> float:
+    """Causal prior 3-bar directional run (%) strictly before bar_hm."""
+    sbars = bar_hist.get(sym)
+    if not isinstance(sbars, dict) or cur_open <= 0:
+        return 0.0
+    prior_hms = sorted(hm for hm in sbars.keys() if "09:15" <= hm < bar_hm)[-3:]
+    if not prior_hms:
+        return 0.0
+    base_o = float(sbars[prior_hms[0]][0])
+    if base_o <= 0:
+        return 0.0
+    sgn = 1.0 if side == "BULL" else -1.0
+    return round(sgn * (cur_open - base_o) / base_o * 100.0, 2)
+
+
+def _compute_green_channel(
+    bar_hist: dict,
+    sym: str,
+    bar_hm: str,
+    o: float,
+    h: float,
+    l: float,
+    c: float,
+    side: str,
+) -> tuple[float | None, float | None, float | None, bool]:
+    """Compute RK's TradingCharts Green Channel: EMA(9) +/- 1.25 * ATR(14) on 5m bars.
+
+    Returns (ema9, atr14, touch_atr, gc_in).
+    `touch_atr` = directional distance of bar's pullback/launch edge (low for BULL, high for BEAR)
+    from EMA(9) in units of ATR(14). `gc_in = touch_atr <= 1.25` means launched FROM inside the channel.
+    """
+    sbars = bar_hist.get(sym) or {}
+    seq: list[tuple[float, float, float, float]] = []
+    for hm in sorted(sbars.keys()):
+        if "09:15" <= hm < bar_hm:
+            bo, bh, bl, bc = sbars[hm][:4]
+            seq.append((bo, bh, bl, bc))
+    seq.append((o, h, l, c))
+    if len(seq) < 2:
+        return round(c, 2), None, 0.0, True
+
+    alpha = 2.0 / (GC_EMA_LEN + 1.0)
+    ema = seq[0][3]
+    trs: list[float] = [max(seq[0][1] - seq[0][2], 1e-6)]
+    prev_c = seq[0][3]
+    for _, bh, bl, bc in seq[1:]:
+        ema = alpha * bc + (1.0 - alpha) * ema
+        tr = max(bh - bl, abs(bh - prev_c), abs(bl - prev_c))
+        trs.append(max(tr, 1e-6))
+        prev_c = bc
+
+    # Wilder ATR(14) over available intraday bars
+    if len(trs) <= GC_ATR_LEN:
+        atr = sum(trs) / len(trs)
+    else:
+        atr = sum(trs[:GC_ATR_LEN]) / GC_ATR_LEN
+        for tr in trs[GC_ATR_LEN:]:
+            atr = ((GC_ATR_LEN - 1) * atr + tr) / GC_ATR_LEN
+
+    if atr <= 0:
+        return round(ema, 2), None, 0.0, True
+
+    sgn = 1.0 if side == "BULL" else -1.0
+    touch = l if side == "BULL" else h
+    touch_atr = sgn * (touch - ema) / atr
+    return round(ema, 2), round(atr, 2), round(touch_atr, 2), (touch_atr <= GC_MULT)
+
+
+def _build_option_microstructure(chain_rows: list | None) -> dict[str, dict[str, Any]]:
+    """Extract per-symbol ATM spread%, OI flow, ATM IV & IV change% from Ocelot 17-col chain_rows."""
+    if not chain_rows:
+        return {}
+    by_sym: dict[str, dict[str, Any]] = {}
+    for row in chain_rows:
+        if isinstance(row, dict):
+            sym = str(row.get("symbol") or "").strip().upper()
+            if not sym:
+                continue
+            k = float(row.get("strike") or 0.0)
+            leg = str(row.get("leg") or "").upper()
+            sp = float(row.get("spot") or 0.0)
+            ltp = float(row.get("ltp") or 0.0)
+            oi = float(row.get("oi") or 0.0)
+            poi = float(row.get("prev_oi") or 0.0)
+            bid = row.get("bid")
+            ask = row.get("ask")
+            iv = row.get("iv")
+        elif isinstance(row, (list, tuple)) and len(row) >= 13:
+            sym = str(row[1] or "").strip().upper()
+            if not sym:
+                continue
+            k = float(row[3] or 0.0)
+            leg = str(row[4] or "").upper()
+            sp = float(row[5] or 0.0)
+            ltp = float(row[6] or 0.0)
+            oi = float(row[8] or 0.0)
+            poi = float(row[9] or 0.0)
+            bid = row[11]
+            ask = row[12]
+            iv = row[16] if len(row) > 16 else None
+        else:
+            continue
+        if leg not in ("CE", "PE") or k <= 0:
+            continue
+        ent = by_sym.setdefault(sym, {
+            "spot": sp,
+            "ce_oi": 0.0, "ce_prev": 0.0,
+            "pe_oi": 0.0, "pe_prev": 0.0,
+            "CE": None, "PE": None,
+        })
+        if sp > 0:
+            ent["spot"] = sp
+        if oi > 0:
+            if leg == "CE":
+                ent["ce_oi"] += oi
+                ent["ce_prev"] += poi
+            else:
+                ent["pe_oi"] += oi
+                ent["pe_prev"] += poi
+        ref_spot = ent["spot"]
+        if ref_spot > 0 and ltp > 0:
+            dist = abs(k - ref_spot)
+            cur = ent[leg]
+            if cur is None or dist < cur["dist"]:
+                bid_f = float(bid) if (_finite(bid) and float(bid) > 0) else None
+                ask_f = float(ask) if (_finite(ask) and float(ask) > 0) else None
+                sp_pct = None
+                if bid_f is not None and ask_f is not None and ask_f >= bid_f:
+                    mid = 0.5 * (bid_f + ask_f)
+                    if mid > 0:
+                        sp_pct = round((ask_f - bid_f) / mid * 100.0, 2)
+                iv_f = float(iv) if (_finite(iv) and float(iv) > 0) else None
+                ent[leg] = {
+                    "dist": dist,
+                    "strike": k,
+                    "ltp": round(ltp, 2),
+                    "bid": bid_f,
+                    "ask": ask_f,
+                    "spread_pct": sp_pct,
+                    "iv": round(iv_f, 2) if iv_f is not None else None,
+                }
+
+    out: dict[str, dict[str, Any]] = {}
+    iv_open = _state["iv_open"]
+    for sym, ent in by_sym.items():
+        ce_chg = ((ent["ce_oi"] - ent["ce_prev"]) / ent["ce_prev"] * 100.0) if ent["ce_prev"] > 0 else 0.0
+        pe_chg = ((ent["pe_oi"] - ent["pe_prev"]) / ent["pe_prev"] * 100.0) if ent["pe_prev"] > 0 else 0.0
+        oi_flow_bull = round(pe_chg - ce_chg, 1)
+        oi_flow_bear = round(ce_chg - pe_chg, 1)
+
+        # Track morning baseline ATM IV per sym+leg for intraday IV expansion%
+        for leg in ("CE", "PE"):
+            atm = ent[leg]
+            if atm and atm.get("iv") is not None:
+                key = f"{sym}|{leg}"
+                if key not in iv_open:
+                    iv_open[key] = float(atm["iv"])
+                base_iv = float(iv_open[key])
+                atm["iv_chg_pct"] = round((float(atm["iv"]) / base_iv - 1.0) * 100.0, 1) if base_iv > 0 else 0.0
+            elif atm:
+                atm["iv_chg_pct"] = None
+
+        out[sym] = {
+            "CE": ent["CE"],
+            "PE": ent["PE"],
+            "oi_flow_bull": oi_flow_bull,
+            "oi_flow_bear": oi_flow_bear,
+        }
+    return out
+
+
+def _attach_opt_fields(item: dict, opt_cache: dict[str, dict[str, Any]], sym: str, side: str) -> None:
+    info = opt_cache.get(sym)
+    leg = "CE" if side == "BULL" else "PE"
+    item["opt_type"] = leg
+    if not info:
+        item["atm_strike"] = None
+        item["atm_ltp"] = None
+        item["atm_spread_pct"] = None
+        item["oi_flow"] = None
+        item["iv_chg_pct"] = None
+        item["opt_ok"] = None
+        return
+    atm = info.get(leg)
+    oi_flow = info.get("oi_flow_bull") if side == "BULL" else info.get("oi_flow_bear")
+    sp_pct = atm.get("spread_pct") if isinstance(atm, dict) else None
+    iv_chg = atm.get("iv_chg_pct") if isinstance(atm, dict) else None
+    item["atm_strike"] = atm.get("strike") if isinstance(atm, dict) else None
+    item["atm_ltp"] = atm.get("ltp") if isinstance(atm, dict) else None
+    item["atm_spread_pct"] = sp_pct
+    item["oi_flow"] = oi_flow
+    item["iv_chg_pct"] = iv_chg
+    if sp_pct is not None and oi_flow is not None:
+        item["opt_ok"] = (sp_pct <= OPT_TIGHT_SPREAD_PCT) and (oi_flow > 0.0)
+    elif sp_pct is not None:
+        item["opt_ok"] = sp_pct <= OPT_TIGHT_SPREAD_PCT
+    else:
+        item["opt_ok"] = None
 
 
 def _slot_avg(rvol_history: dict, sym: str, hm: str) -> float | None:
@@ -198,11 +532,15 @@ def score_rvol_against_cs(rv: float, cs: dict[str, Any]) -> tuple[float, float]:
     return pct, z
 
 
-def _compute_rfac_ranks(rfac_store, live_closes: dict[str, float] | None = None) -> dict[str, int]:
-    """Rank symbols by running peak R.Fac descending."""
+def _compute_rfac_snapshot(
+    rfac_store,
+    live_closes: dict[str, float] | None = None,
+) -> tuple[dict[str, int], dict[str, float], list[dict[str, Any]], dict[str, tuple[str, float, float]]]:
+    """Compute (rank_map, signed_rfac_by_sym, sector_leaderboard, best_sector_by_sym)."""
     denoms = getattr(rfac_store, "denoms", None) or {}
     today = getattr(rfac_store, "today", None) or {}
     pairs: list[tuple[float, str]] = []
+    signed_rfac: dict[str, float] = {}
     for sym, rec in today.items():
         if not isinstance(rec, dict):
             continue
@@ -210,18 +548,53 @@ def _compute_rfac_ranks(rfac_store, live_closes: dict[str, float] | None = None)
         o20 = rec.get("o20")
         if not (_finite(den) and den > 0 and _finite(o20) and o20 > 0):
             continue
+        o20_f, den_f = float(o20), float(den)
         pk = float(rec.get("pk") or 0.0)
+        cur_c = None
         if live_closes and sym in live_closes:
-            mv = abs(live_closes[sym] - float(o20))
-            if mv > pk:
-                pk = mv
+            cur_c = float(live_closes[sym])
         elif _finite(rec.get("last_c")):
-            mv = abs(float(rec["last_c"]) - float(o20))
+            cur_c = float(rec["last_c"])
+        if cur_c is not None:
+            mv = abs(cur_c - o20_f)
             if mv > pk:
                 pk = mv
-        pairs.append((pk / float(den), sym))
+            signed_rfac[sym] = (cur_c - o20_f) / den_f
+        pairs.append((pk / den_f, sym))
     pairs.sort(key=lambda x: x[0], reverse=True)
-    return {sym: rk for rk, (_, sym) in enumerate(pairs, 1)}
+    rank_map = {sym: rk for rk, (_, sym) in enumerate(pairs, 1)}
+
+    sec_to_syms, sym_to_secs = _load_sectors()
+    sec_means: dict[str, float] = {}
+    sec_counts: dict[str, int] = {}
+    for sec, syms in sec_to_syms.items():
+        vals = [signed_rfac[s] for s in syms if s in signed_rfac]
+        if vals:
+            sec_means[sec] = sum(vals) / len(vals)
+            sec_counts[sec] = len(vals)
+
+    leaderboard = [
+        {
+            "name": sec,
+            "score": round(sc, 2),
+            "n": sec_counts[sec],
+            "dir": "BULL" if sc >= 0 else "BEAR",
+        }
+        for sec, sc in sorted(sec_means.items(), key=lambda x: abs(x[1]), reverse=True)[:12]
+    ]
+
+    # Map each symbol to its primary thematic sector & raw signed mean (store both bull & bear aligned)
+    sym_sec_info: dict[str, tuple[str, float, float]] = {}
+    for sym, secs in sym_to_secs.items():
+        avail = [(sec, sec_means[sec]) for sec in secs if sec in sec_means]
+        if not avail:
+            sym_sec_info[sym] = (secs[0], 0.0, 0.0)
+            continue
+        # Best bullish aligned & best bearish aligned
+        best_bull = max(avail, key=lambda x: x[1])
+        best_bear = min(avail, key=lambda x: x[1])
+        sym_sec_info[sym] = (best_bull[0], best_bull[1], -best_bear[1])
+    return rank_map, signed_rfac, leaderboard, sym_sec_info
 
 
 def _ob_count(rfac_store, sym: str, side: str, ref_price: float, day_h: float, day_l: float) -> tuple[int | None, float | None]:
@@ -240,6 +613,25 @@ def _ob_count(rfac_store, sym: str, side: str, ref_price: float, day_h: float, d
     return len(ov), (ov[0] if ov else None)
 
 
+def _pd_status(rfac_store, sym: str, side: str, close_px: float) -> tuple[bool | None, float | None, float | None, float | None]:
+    """Return (pd_broken, pdh, pdl, pd_dist_pct)."""
+    pdhl_map = getattr(rfac_store, "pdhl", None) or {}
+    pair = pdhl_map.get(sym)
+    if not pair or not isinstance(pair, (list, tuple)) or len(pair) < 2:
+        return None, None, None, None
+    pdh, pdl = pair[0], pair[1]
+    if not (_finite(pdh) and _finite(pdl) and float(pdh) > 0 and float(pdl) > 0):
+        return None, None, None, None
+    pdh_f, pdl_f = round(float(pdh), 2), round(float(pdl), 2)
+    if side == "BULL":
+        broken = close_px > pdh_f
+        dist = round((close_px - pdh_f) / pdh_f * 100.0, 2)
+    else:
+        broken = close_px < pdl_f
+        dist = round((pdl_f - close_px) / pdl_f * 100.0, 2)
+    return broken, pdh_f, pdl_f, dist
+
+
 def evaluate_bar_batch(
     *,
     day: str,
@@ -252,6 +644,8 @@ def evaluate_bar_batch(
     already_confirmed: set[str],
     pace_factor: float = 1.0,
     is_forming: bool = False,
+    bar_hist: dict | None = None,
+    opt_cache: dict[str, dict[str, Any]] | None = None,
 ) -> tuple[list[dict], dict, dict]:
     """Pure causal evaluation of a cross-section of bars (completed 5m or forming intrabar).
 
@@ -286,21 +680,77 @@ def evaluate_bar_batch(
     if cs["n"] < FORMING_MIN_BARS:
         return [], regime, {"status": "insufficient_bars", "n_rvol": cs["n"], "bar_hm": bar_hm}
 
-    rank_map = _compute_rfac_ranks(rfac_store, live_closes=live_closes)
+    rank_map, _, leaderboard, sym_sec_info = _compute_rfac_snapshot(rfac_store, live_closes=live_closes)
     denoms = getattr(rfac_store, "denoms", None) or {}
     today_map = getattr(rfac_store, "today", None) or {}
+    bh = bar_hist if bar_hist is not None else _state["bar_hist"]
+    oc = opt_cache if opt_cache is not None else _state["opt_cache"]
+    _, sym_to_secs = _load_sectors()
+    sec_mean_lookup = {s["name"]: float(s["score"]) for s in leaderboard}
 
     matches: list[dict] = []
+    on_deck_cands: list[dict] = []
     top_rvol_syms = sorted(rvol_map.items(), key=lambda x: x[1], reverse=True)[:10]
     rejects: list[dict] = []
 
     for sym, rv in sorted(rvol_map.items(), key=lambda x: x[1], reverse=True):
         pct, z = score_rvol_against_cs(rv, cs)
-        if pct < PCT_THRESHOLD:
-            continue
         raw_rv = raw_rvol_map.get(sym, rv)
         b = bars[sym]
         o, h, l, c = b.get("open"), b.get("high"), b.get("low"), b.get("close")
+        vol = float(b.get("volume") or 0.0)
+
+        # Evaluate On-Deck coiling candidates even below P97 (only on 5m confirmed cut)
+        if not is_forming and sym not in already_confirmed and pct < PCT_THRESHOLD and all(_finite(x) and float(x) > 0 for x in (o, h, l, c)):
+            o_f, h_f, l_f, c_f = float(o), float(h), float(l), float(c)
+            rec = today_map.get(sym) or {}
+            o20, den = rec.get("o20"), denoms.get(sym)
+            if _finite(o20) and float(o20) > 0 and _finite(den) and float(den) > 0:
+                rfac_c = abs(c_f - float(o20)) / float(den)
+                turn_cr = round(c_f * vol / 1e7, 2)
+                if rfac_c >= RFAC_MIN and turn_cr >= 3.0:
+                    side = "BULL" if c_f >= float(o20) else "BEAR"
+                    day_h = max(float(rec.get("day_h") or h_f), h_f)
+                    day_l = min(float(rec.get("day_l") or l_f), l_f)
+                    ob_cnt, _ = _ob_count(rfac_store, sym, side, c_f, day_h, day_l)
+                    if ob_cnt == 0:
+                        run3 = _compute_run3(bh, sym, bar_hm, o_f, side)
+                        if run3 <= ANTI_TOP_MAX_RUN3_PCT:
+                            _, _, gc_touch, gc_in = _compute_green_channel(bh, sym, bar_hm, o_f, h_f, l_f, c_f, side)
+                            if gc_in:
+                                pd_broken, pdh, pdl, pd_dist = _pd_status(rfac_store, sym, side, c_f)
+                                secs = sym_to_secs.get(sym) or []
+                                sgn = 1.0 if side == "BULL" else -1.0
+                                best_sec = max(
+                                    ((s, sgn * sec_mean_lookup.get(s, 0.0)) for s in secs),
+                                    key=lambda x: x[1],
+                                    default=("OTHER", 0.0),
+                                )
+                                od_item = {
+                                    "sym": sym,
+                                    "side": side,
+                                    "ltp": round(c_f, 2),
+                                    "rvol": round(rv, 1),
+                                    "pct": round(pct, 1),
+                                    "rfac": round(rfac_c, 2),
+                                    "rfac_rank": rank_map.get(sym, 999),
+                                    "turn_cr": turn_cr,
+                                    "run3": run3,
+                                    "gc_touch_atr": gc_touch,
+                                    "gc_in": gc_in,
+                                    "pd_broken": pd_broken,
+                                    "pd_dist_pct": pd_dist,
+                                    "sec_name": best_sec[0],
+                                    "sec_score": round(best_sec[1], 2),
+                                    "bar_hm": bar_hm,
+                                }
+                                _attach_opt_fields(od_item, oc, sym, side)
+                                on_deck_cands.append(od_item)
+            continue
+
+        if pct < PCT_THRESHOLD:
+            continue
+
         reason = None
         if sym in already_confirmed:
             reason = "already_confirmed"
@@ -345,13 +795,58 @@ def evaluate_bar_batch(
                 else:
                     ob_cnt, ob_px = _ob_count(rfac_store, sym, side, c, day_h, day_l)
                     rk = rank_map.get(sym, 999)
-                    # 6-month (130-day) walk-forward proven A+ gate: strictly 0-OB Clear Sky (PF 1.25 / Trail 1.31)
                     a_plus = ob_cnt == 0
                     super_ap = (ob_cnt == 0) and (z >= 3.0)
+
+                    # Proven R29 Elite Runner features
+                    raw_turn_cr = round(c * vol / 1e7, 2)
+                    turn_cr = round(c * vol * pace_factor / 1e7, 2)
+                    pd_broken, pdh, pdl, pd_dist = _pd_status(rfac_store, sym, side, c)
+                    run3 = _compute_run3(bh, sym, bar_hm, o, side)
+                    anti_top = run3 <= ANTI_TOP_MAX_RUN3_PCT
+                    gc_ema, gc_atr, gc_touch, gc_in = _compute_green_channel(bh, sym, bar_hm, o, h, l, c, side)
+                    is_chase = (not anti_top) or (gc_in is False)
+
+                    secs = sym_to_secs.get(sym) or []
+                    sgn = 1.0 if side == "BULL" else -1.0
+                    best_sec = max(
+                        ((s, sgn * sec_mean_lookup.get(s, 0.0)) for s in secs),
+                        key=lambda x: x[1],
+                        default=("OTHER", 0.0),
+                    )
+                    sec_name = best_sec[0]
+                    sec_score = round(best_sec[1], 2)
+
+                    pd_ok = pd_broken is True
+                    prime_10cr = (
+                        (ob_cnt == 0)
+                        and pd_ok
+                        and anti_top
+                        and (turn_cr >= PRIME_MIN_TURN_CR)
+                        and (sec_score >= PRIME_MIN_SEC_SCORE)
+                    )
+                    aplus_10cr = (
+                        (ob_cnt == 0)
+                        and pd_ok
+                        and anti_top
+                        and (turn_cr >= PRIME_MIN_TURN_CR)
+                    )
+                    if prime_10cr:
+                        tier = "PRIME_10CR"
+                    elif aplus_10cr:
+                        tier = "APLUS_10CR"
+                    elif is_chase:
+                        tier = "CHASE"
+                    elif a_plus:
+                        tier = "A_PLUS"
+                    else:
+                        tier = "WATCH"
+
                     sl_px = round(c * (1.0 - SL_PCT / 100.0) if side == "BULL" else c * (1.0 + SL_PCT / 100.0), 2)
                     t1_px = round(c * (1.0 + T1_PCT / 100.0) if side == "BULL" else c * (1.0 - T1_PCT / 100.0), 2)
                     t2_px = round(c * (1.0 + T2_PCT / 100.0) if side == "BULL" else c * (1.0 - T2_PCT / 100.0), 2)
-                    matches.append({
+
+                    item = {
                         "date": day,
                         "sym": sym,
                         "side": side,
@@ -374,6 +869,24 @@ def evaluate_bar_batch(
                         "ob_px": ob_px,
                         "a_plus": a_plus,
                         "super_ap": super_ap,
+                        "turn_cr": turn_cr,
+                        "raw_turn_cr": raw_turn_cr,
+                        "pd_broken": pd_broken,
+                        "pdh": pdh,
+                        "pdl": pdl,
+                        "pd_dist_pct": pd_dist,
+                        "run3": run3,
+                        "anti_top": anti_top,
+                        "gc_ema": gc_ema,
+                        "gc_atr": gc_atr,
+                        "gc_touch_atr": gc_touch,
+                        "gc_in": gc_in,
+                        "is_chase": is_chase,
+                        "sec_name": sec_name,
+                        "sec_score": sec_score,
+                        "prime_10cr": prime_10cr,
+                        "aplus_10cr": aplus_10cr,
+                        "tier": tier,
                         "sl_px": sl_px,
                         "t1_px": t1_px,
                         "t2_px": t2_px,
@@ -382,9 +895,16 @@ def evaluate_bar_batch(
                         "mae_pct": 0.0,
                         "mfe_hm": bar_hm,
                         "status": "FORMING" if is_forming else "CONFIRMED",
-                    })
+                    }
+                    _attach_opt_fields(item, oc, sym, side)
+                    matches.append(item)
         if reason and len(rejects) < 8:
             rejects.append({"sym": sym, "rvol": round(rv, 1), "z": round(z, 2), "reason": reason})
+
+    if not is_forming:
+        on_deck_cands.sort(key=lambda x: (1 if x.get("pd_broken") else 0, float(x.get("rvol") or 0), float(x.get("turn_cr") or 0)), reverse=True)
+        _state["on_deck"] = on_deck_cands[:MAX_ON_DECK_ITEMS]
+        _state["sectors"] = leaderboard
 
     debug = {
         "bar_hm": bar_hm,
@@ -395,6 +915,7 @@ def evaluate_bar_batch(
         "top_rvol": [[s, round(v, 1)] for s, v in top_rvol_syms[:5]],
         "p97_rejects": rejects,
         "matched": [m["sym"] for m in matches],
+        "prime_10cr": [m["sym"] for m in matches if m.get("prime_10cr")],
     }
     return matches, regime, debug
 
@@ -447,6 +968,8 @@ def stamp_doc_rows(doc: dict, confirmed_syms: dict[str, dict]) -> None:
             row["rs_z"] = sig["z"]
             row["rs_p97"] = sig["p97"]
             row["rs_ap"] = 1 if sig.get("a_plus") else 0
+            if sig.get("prime_10cr"):
+                row["rs_pr"] = 1
             stamped = True
     if stamped:
         doc["rs_v"] = 1
@@ -491,6 +1014,7 @@ def enrich_and_record(
     rvol_store,
     rfac_store,
     root: Path = ROOT,
+    chain_rows: list | None = None,
 ) -> tuple[dict, int]:
     """Synchronous core of on_cut (easy to unit test without network). Returns (state_doc, new_count)."""
     day = cut_ts.strftime("%Y-%m-%d")
@@ -499,6 +1023,10 @@ def enrich_and_record(
     _load_day_state(day, root=root)
 
     candles = candles or {}
+    # Refresh cached option microstructure from current 5m chain_rows
+    if chain_rows:
+        _state["opt_cache"] = _build_option_microstructure(chain_rows)
+
     # 1. Update MTM on previously confirmed signals
     _update_mtm(_state["confirmed"], candles, expected_hm)
 
@@ -534,6 +1062,9 @@ def enrich_and_record(
             _state["confirmed_syms"][sym] = m
             new_count += 1
 
+    # Record completed 5m bars into intraday bar_hist AFTER evaluating expected_hm (strictly causal)
+    _record_bar_hist(candles, expected_hm)
+
     # Clear forming strip on completed 5m cut (new bar just started)
     _state["forming"] = []
     _state["last_forming_sig"] = ""
@@ -541,24 +1072,32 @@ def enrich_and_record(
     # 3. Stamp inline badges onto Rusty snapshot rows before publish_rusty
     stamp_doc_rows(doc, _state["confirmed_syms"])
 
-    # 4. Atomically persist local state (read by telegram-signals.service for A+ alerts)
+    # 4. Atomically persist local state (read by telegram-signals.service & kairos_r29_live.py)
     sdoc = _state_doc(day)
     _save_atomic(root / f"{day}.json", sdoc)
     return sdoc, new_count
 
 
-async def on_cut(client, cut_ts: datetime, doc: dict, candles: dict | None, cfg: dict, ords_token_fn) -> str:
+async def on_cut(
+    client,
+    cut_ts: datetime,
+    doc: dict,
+    candles: dict | None,
+    cfg: dict,
+    ords_token_fn,
+    chain_rows: list | None = None,
+) -> str:
     """Fail-open 5m cut hook called from ocelot.py right BEFORE publish_rusty."""
     day = cut_ts.strftime("%Y-%m-%d")
     rvol_store, rfac_store = _get_stores(day)
-    sdoc, new_count = enrich_and_record(cut_ts, doc, candles, rvol_store, rfac_store, root=ROOT)
+    sdoc, new_count = enrich_and_record(cut_ts, doc, candles, rvol_store, rfac_store, root=ROOT, chain_rows=chain_rows)
 
-    # Publish confirmed state to ORDS whenever inside window or we have confirmed signals
     expected_hm = (cut_ts - timedelta(minutes=5)).strftime("%H:%M")
     pub = "skip"
     if (WINDOW_START <= expected_hm <= WINDOW_END) or sdoc["confirmed"]:
         pub = await _publish_ords(client, cfg, ords_token_fn, sdoc)
-    return f"ok(bar={expected_hm},new={new_count},tot={len(sdoc['confirmed'])},p97={sdoc['regime'].get('live_p97')},ords={pub})"
+    n_prime = sum(1 for c in sdoc["confirmed"] if c.get("prime_10cr"))
+    return f"ok(bar={expected_hm},new={new_count},tot={len(sdoc['confirmed'])},prime={n_prime},p97={sdoc['regime'].get('live_p97')},ords={pub})"
 
 
 def evaluate_forming_payload(
@@ -682,7 +1221,7 @@ async def tick_forming(client, cfg: dict, ords_token_fn) -> str | None:
     _save_atomic(ROOT / f"{day}.json", sdoc)
 
     # Publish compact live forming doc to ORDS only when changed or every 30s while active
-    sig = "|".join(f"{m['sym']}:{m['side']}:{m['bar_hm']}" for m in matches)
+    sig = "|".join(f"{m['sym']}:{m['side']}:{m['bar_hm']}:{m.get('tier', '')}" for m in matches)
     prev_sig = _state["last_forming_sig"]
     should_pub = (sig != prev_sig) or (bool(matches) and (now_ts - float(_state["last_forming_pub_ts"] or 0.0) >= 30.0))
     if not should_pub:

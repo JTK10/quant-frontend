@@ -119,6 +119,8 @@ export async function GET(request: NextRequest) {
       ]);
 
       const confirmed = Array.isArray(confDoc?.confirmed) ? confDoc.confirmed : [];
+      const on_deck = Array.isArray(confDoc?.on_deck) ? confDoc.on_deck : [];
+      const sectors = Array.isArray(confDoc?.sectors) ? confDoc.sectors : [];
       const liveTs = Number(liveDoc?.ts || 0);
       const confTs = Number(confDoc?.ts || 0);
       // Only show forming bars if liveDoc is fresh (< 90s old) and newer than last 5m confirmation
@@ -134,6 +136,8 @@ export async function GET(request: NextRequest) {
         confirmed,
         forming,
         forming_meta,
+        on_deck,
+        sectors,
       });
     });
 

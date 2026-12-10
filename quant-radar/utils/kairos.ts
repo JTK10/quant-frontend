@@ -1,4 +1,4 @@
-export type KairosEngine = "kairos" | "kairos2" | "kairos_rusty" | "kairos9" | "kairos10" | "kairos29" | "kairos_cr" | "kairos_h29";
+export type KairosEngine = "kairos" | "kairos2" | "kairos_rusty" | "kairos9" | "kairos10" | "kairos29" | "kairos_cr" | "kairos_h29" | "kairos_r29";
 export type KairosEvent = Record<string, unknown>;
 export type KairosTrade = { sid: string; entry?: KairosEvent; mtm?: KairosEvent; exit?: KairosEvent };
 
@@ -9,6 +9,7 @@ export function kairosNumber(value: unknown): number | null {
 }
 
 export function kairosSource(e: KairosEvent): KairosEngine | null {
+  if (e.source === "kairos_r29" || e.cap === "KAIROS_R29") return "kairos_r29";
   if (e.source === "kairos_h29" || e.cap === "KAIROS_H29") return "kairos_h29";
   if (e.source === "kairos_cr" || e.cap === "KAIROS_CR") return "kairos_cr";
   if (e.source === "kairos29" || e.cap === "KAIROS29") return "kairos29";
@@ -21,7 +22,7 @@ export function kairosSource(e: KairosEvent): KairosEngine | null {
 }
 
 export function resolveKairosEngine(value: unknown): KairosEngine {
-  return value === "kairos" || value === "kairos2" || value === "kairos_rusty" || value === "kairos9" || value === "kairos10" || value === "kairos29" || value === "kairos_cr" || value === "kairos_h29" ? value : "kairos_h29";
+  return value === "kairos" || value === "kairos2" || value === "kairos_rusty" || value === "kairos9" || value === "kairos10" || value === "kairos29" || value === "kairos_cr" || value === "kairos_h29" || value === "kairos_r29" ? value : "kairos_h29";
 }
 
 // The page needs each entry/exit and latest mark, not every superseded mark or
