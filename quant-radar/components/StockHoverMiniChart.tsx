@@ -86,7 +86,7 @@ function parseBarsFromSnapshot(symbol: string, rawBars: unknown[]): CachedBars |
   return {
     at: Date.now(),
     day: latestDay,
-    bars: latestBars.slice(-55),
+    bars: latestBars,
     pdh,
     pdl,
     prevClose,
@@ -143,7 +143,7 @@ function extractSymbolFromElement(target: EventTarget | null): { symbol: string;
 }
 
 function renderCandleSvg(data: CachedBars) {
-  const W = 296, H = 122, padL = 8, padR = 46, padT = 10, padB = 14;
+  const W = 580, H = 244, padL = 10, padR = 58, padT = 14, padB = 20;
   const bars = data.bars;
   if (!bars.length) return null;
 
@@ -157,7 +157,7 @@ function renderCandleSvg(data: CachedBars) {
   const y = (p: number) => padT + ((maxP - p) / span) * (H - padT - padB);
   const plotW = W - padL - padR;
   const step = plotW / Math.max(bars.length, 1);
-  const bodyW = Math.max(2, Math.min(6, step * 0.65));
+  const bodyW = Math.max(2.5, Math.min(8, step * 0.68));
 
   // EMA9
   const k = 2 / (9 + 1);
@@ -170,19 +170,25 @@ function renderCandleSvg(data: CachedBars) {
 
   const last = bars[bars.length - 1];
   const lastY = y(last.close);
+  const midBar = bars.length >= 6 ? bars[Math.floor(bars.length / 2)] : null;
+  const midX = midBar ? padL + Math.floor(bars.length / 2) * step + step / 2 : 0;
+  const gridLevels = [0.25, 0.5, 0.75].map((f) => minP + span * f);
 
   return (
-    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block rounded-md border border-slate-800 bg-[#070c14]">
+    <svg width={W} height={H} viewBox={`0 0 ${W} ${H}`} className="block h-auto w-full rounded-md border border-slate-800 bg-[#070c14]">
+      {gridLevels.map((lvl, idx) => (
+        <line key={idx} x1={padL} x2={W - padR} y1={y(lvl)} y2={y(lvl)} stroke="#1e293b" strokeWidth={0.75} strokeDasharray="2 4" />
+      ))}
       {data.pdh !== null && data.pdh >= minP && data.pdh <= maxP && (
         <>
-          <line x1={padL} x2={W - padR} y1={y(data.pdh)} y2={y(data.pdh)} stroke="#fbbf24" strokeDasharray="3 3" strokeOpacity={0.75} />
-          <text x={W - padR + 3} y={y(data.pdh) + 3} fill="#fbbf24" fontSize="8.5">PDH</text>
+          <line x1={padL} x2={W - padR} y1={y(data.pdh)} y2={y(data.pdh)} stroke="#fbbf24" strokeDasharray="4 3" strokeOpacity={0.8} />
+          <text x={W - padR + 4} y={y(data.pdh) + 3.5} fill="#fbbf24" fontSize="10" fontWeight="600">PDH</text>
         </>
       )}
       {data.pdl !== null && data.pdl >= minP && data.pdl <= maxP && (
         <>
-          <line x1={padL} x2={W - padR} y1={y(data.pdl)} y2={y(data.pdl)} stroke="#fb7185" strokeDasharray="3 3" strokeOpacity={0.75} />
-          <text x={W - padR + 3} y={y(data.pdl) + 3} fill="#fb7185" fontSize="8.5">PDL</text>
+          <line x1={padL} x2={W - padR} y1={y(data.pdl)} y2={y(data.pdl)} stroke="#fb7185" strokeDasharray="4 3" strokeOpacity={0.8} />
+          <text x={W - padR + 4} y={y(data.pdl) + 3.5} fill="#fb7185" fontSize="10" fontWeight="600">PDL</text>
         </>
       )}
       {bars.map((b, i) => {
@@ -193,18 +199,21 @@ function renderCandleSvg(data: CachedBars) {
         const bot = y(Math.min(b.open, b.close));
         return (
           <g key={b.time}>
-            <line x1={cx} x2={cx} y1={y(b.high)} y2={y(b.low)} stroke={col} strokeWidth={1} />
-            <rect x={cx - bodyW / 2} y={top} width={bodyW} height={Math.max(1.2, bot - top)} fill={col} rx={0.6} />
+            <line x1={cx} x2={cx} y1={y(b.high)} y2={y(b.low)} stroke={col} strokeWidth={1.15} />
+            <rect x={cx - bodyW / 2} y={top} width={bodyW} height={Math.max(1.5, bot - top)} fill={col} rx={0.8} />
           </g>
         );
       })}
-      <polyline fill="none" stroke="#22d3ee" strokeWidth={1.25} points={emaPts.join(" ")} opacity={0.85} />
-      <line x1={padL} x2={W - padR} y1={lastY} y2={lastY} stroke="#94a3b8" strokeDasharray="2 3" strokeOpacity={0.45} />
-      <text x={W - 4} y={lastY + 3} textAnchor="end" fill="#e2e8f0" fontSize="9" fontWeight="600">
+      <polyline fill="none" stroke="#22d3ee" strokeWidth={1.6} points={emaPts.join(" ")} opacity={0.9} />
+      <line x1={padL} x2={W - padR} y1={lastY} y2={lastY} stroke="#94a3b8" strokeDasharray="2 3" strokeOpacity={0.5} />
+      <text x={W - 5} y={lastY + 3.5} textAnchor="end" fill="#e2e8f0" fontSize="10.5" fontWeight="600">
         {last.close >= 1000 ? last.close.toFixed(0) : last.close.toFixed(1)}
       </text>
-      <text x={padL + 2} y={H - 3} fill="#64748b" fontSize="8.5">{istTimeFmt.format(new Date(bars[0].time * 1000))}</text>
-      <text x={W - padR - 2} y={H - 3} textAnchor="end" fill="#64748b" fontSize="8.5">{istTimeFmt.format(new Date(last.time * 1000))} IST</text>
+      <text x={padL + 2} y={H - 5} fill="#64748b" fontSize="10">{istTimeFmt.format(new Date(bars[0].time * 1000))}</text>
+      {midBar && (
+        <text x={midX} y={H - 5} textAnchor="middle" fill="#64748b" fontSize="10">{istTimeFmt.format(new Date(midBar.time * 1000))}</text>
+      )}
+      <text x={W - padR - 2} y={H - 5} textAnchor="end" fill="#64748b" fontSize="10">{istTimeFmt.format(new Date(last.time * 1000))} IST</text>
     </svg>
   );
 }
@@ -238,9 +247,13 @@ export default function StockHoverMiniChart() {
     };
 
     const showFor = (symbol: string, rect: { right: number; top: number; left: number; bottom: number }) => {
-      const W = 318, H = 186;
-      const x = rect.right + 12 + W <= window.innerWidth ? rect.right + 12 : Math.max(10, rect.left - W - 12);
-      const y = Math.min(window.innerHeight - H - 10, Math.max(10, rect.top - 24));
+      const W = Math.min(604, window.innerWidth - 20);
+      const H = 316;
+      const x =
+        rect.right + 14 + W <= window.innerWidth
+          ? rect.right + 14
+          : Math.max(10, Math.min(window.innerWidth - W - 10, rect.left - W - 14));
+      const y = Math.min(window.innerHeight - H - 10, Math.max(10, rect.top - 40));
       setPopup({ symbol, x, y });
 
       const hit = barCache.get(symbol);
@@ -349,37 +362,38 @@ export default function StockHoverMiniChart() {
         position: "fixed",
         left: popup.x,
         top: popup.y,
-        width: 318,
+        width: 604,
+        maxWidth: "calc(100vw - 20px)",
         zIndex: 9999,
         pointerEvents: "none",
       }}
-      className="rounded-xl border border-cyan-800/70 bg-[#0b121d]/95 p-2.5 shadow-2xl backdrop-blur-sm"
+      className="rounded-xl border border-cyan-800/70 bg-[#0b121d]/95 p-3 shadow-2xl backdrop-blur-sm"
     >
-      <div className="mb-1.5 flex items-center justify-between gap-2">
+      <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <strong className="text-xs font-bold tracking-wide text-slate-100">{popup.symbol}</strong>
-          <span className="text-[10px] text-slate-400">5m · {state.data?.day || "Intraday"}</span>
+          <strong className="text-sm font-bold tracking-wide text-slate-100">{popup.symbol}</strong>
+          <span className="text-[11px] text-slate-400">5m · {state.data?.day || "Intraday"}</span>
         </div>
         {chgPct !== null && (
-          <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${chgPct >= 0 ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300"}`}>
+          <span className={`rounded px-2 py-0.5 text-[11px] font-bold tabular-nums ${chgPct >= 0 ? "bg-emerald-950 text-emerald-300" : "bg-rose-950 text-rose-300"}`}>
             {chgPct >= 0 ? "+" : ""}{chgPct.toFixed(2)}%
           </span>
         )}
       </div>
 
       {state.status === "loading" && (
-        <div className="flex h-[122px] items-center justify-center rounded-md border border-slate-800 bg-[#070c14] text-[11px] text-slate-400">
+        <div className="flex h-[244px] items-center justify-center rounded-md border border-slate-800 bg-[#070c14] text-xs text-slate-400">
           Loading 5m candles…
         </div>
       )}
       {state.status === "empty" && (
-        <div className="flex h-[122px] items-center justify-center rounded-md border border-slate-800 bg-[#070c14] text-[11px] text-slate-500">
+        <div className="flex h-[244px] items-center justify-center rounded-md border border-slate-800 bg-[#070c14] text-xs text-slate-500">
           No intraday candles available
         </div>
       )}
       {state.status === "ready" && state.data && renderCandleSvg(state.data)}
 
-      <div className="mt-1.5 flex items-center justify-between text-[9.5px] text-slate-400">
+      <div className="mt-2 flex items-center justify-between text-[10.5px] text-slate-400">
         <span><span className="text-cyan-400">━</span> EMA9 · <span className="text-amber-400">┄</span> PDH · <span className="text-rose-400">┄</span> PDL</span>
         <span>Click to open chart</span>
       </div>
