@@ -1,6 +1,6 @@
 import { resolveDate, type DateSearchParams } from "@/utils/date";
 import { getTodayIstDate } from "@/utils/backend";
-import { getInternalApiUrl, fetchInternalApi } from "@/utils/internalApi";
+import { getRvolSurgePayload } from "@/utils/rvolSurgeFeed";
 import R29SignalsClient, { type R29Payload } from "./R29SignalsClient";
 
 export const dynamic = "force-dynamic";
@@ -8,10 +8,8 @@ export const metadata = { title: "R29 Signals | Quant Radar" };
 
 async function getInitialR29(dateStr: string): Promise<R29Payload> {
   try {
-    const url = await getInternalApiUrl(`/api/rvol-surge?date=${encodeURIComponent(dateStr)}`);
-    const res = await fetchInternalApi(url, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const j = await res.json();
+    const { body } = await getRvolSurgePayload(dateStr);
+    const j = JSON.parse(body);
     return {
       date: String(j?.date || dateStr),
       ts: Number(j?.ts || 0),

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Pause, Play, RefreshCw, ShieldCheck, TrendingUp, XCircle } from "lucide-react";
+import { readSwrCache, subscribeSwrBroadcast, writeSwrCache } from "@/utils/clientSwrCache";
 import styles from "./h29-swing.module.css";
 
 export type OpenPos = {
@@ -208,21 +209,35 @@ function isIstMarketHours(): boolean {
 }
 
 export default function H29SwingClient({ initialData }: { initialData: H29SwingPayload | null }) {
-  const [data, setData] = useState<H29SwingPayload | null>(initialData);
+  const swrKey = "h29_swing:latest";
+  const [data, setData] = useState<H29SwingPayload | null>(() =>
+    initialData && initialData.available !== false
+      ? initialData
+      : readSwrCache<H29SwingPayload>(swrKey, 30 * 60 * 1000) ?? initialData,
+  );
   const [tab, setTab] = useState<TabKey>("OPEN");
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (initialData && initialData.available !== false) writeSwrCache(swrKey, initialData);
+  }, [initialData]);
+
+  useEffect(() => subscribeSwrBroadcast<H29SwingPayload>(swrKey, (next) => {
+    if (next && next.available !== false) setData(next);
+  }), []);
+
   const refresh = useCallback(async (fresh = false) => {
     setBusy(true);
     try {
-      const r = await fetch(`/api/h29-swing${fresh ? "?fresh=1" : ""}`, { cache: "no-store" });
+      const r = await fetch(`/api/h29-swing${fresh ? "?fresh=1" : ""}`, { cache: fresh ? "no-store" : "default" });
       if (!r.ok) {
         setToast(`Unable to refresh H29 Swing feed (${r.status}). Showing last loaded snapshot.`);
         return;
       }
       const j = (await r.json()) as H29SwingPayload;
       if (j && j.available !== false) {
+        writeSwrCache(swrKey, j);
         setData(j);
         setToast(null);
       } else {

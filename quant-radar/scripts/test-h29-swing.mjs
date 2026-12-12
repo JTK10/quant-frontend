@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 
 const apiGet = fs.readFileSync("app/api/h29-swing/route.ts", "utf8");
+const swingFeed = fs.readFileSync("utils/h29SwingFeed.ts", "utf8");
 const apiCtrl = fs.readFileSync("app/api/h29-swing-control/route.ts", "utf8");
 const page = fs.readFileSync("app/h29-swing/page.tsx", "utf8");
 const client = fs.readFileSync("app/h29-swing/H29SwingClient.tsx", "utf8");
@@ -9,9 +10,11 @@ const nav = fs.readFileSync("components/NavSidebar.tsx", "utf8");
 
 // Security & cache hygiene
 assert(apiGet.includes("requireApiSession"), "GET /api/h29-swing must enforce session auth");
-assert(apiGet.includes("h29_swing"), "GET /api/h29-swing must query h29_swing source");
-assert(apiGet.includes("max-age=45"), "GET /api/h29-swing must use bounded private cache");
-assert(apiGet.includes("retriedAuth"), "GET /api/h29-swing must re-mint token and retry on 401");
+assert(swingFeed.includes("h29_swing"), "Shared Swing loader must query h29_swing source");
+assert(swingFeed.includes("lastSuccessSigDate"), "Shared Swing loader must remember latest successful session");
+assert(apiGet.includes("max-age=240"), "GET /api/h29-swing must use 4-min private browser cache");
+assert(!page.includes("fetchInternalApi"), "Swing page must use shared server loader directly (no internal HTTP hop)");
+assert(swingFeed.includes("retriedAuth"), "Shared Swing loader must re-mint token and retry on 401");
 assert(apiCtrl.includes("requireApiSession"), "POST /api/h29-swing-control must enforce session auth");
 assert(apiCtrl.includes('replace(/-/g, "")'), "POST /api/h29-swing-control must format sig_date as YYYYMMDD without dashes");
 assert(apiCtrl.includes("CLOSE_POSITION") && apiCtrl.includes("CLOSE_ALL") && apiCtrl.includes("PAUSE_BOT") && apiCtrl.includes("RESUME_BOT"));

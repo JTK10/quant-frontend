@@ -25,10 +25,15 @@ assert.ok(kairosUtil.includes('"KAIROS_H29"'), "utils/kairos.ts must include KAI
 const routeSrc = fs.readFileSync(path.join(root, "app", "api", "panther-signals", "route.ts"), "utf8");
 assert.ok(routeSrc.includes('"kairos_h29"'), "panther-signals route must bound kairos_h29");
 
-// 4. Verify /h29-signals uses 60s AutoRefresh only on live dates (no historical polling)
+// 4. Verify /h29-signals uses direct server loader (no internal HTTP hop / no full-page AutoRefresh)
+//    and refreshes only the signal table every 60s via guarded sessionPollingDelay
 const h29Page = fs.readFileSync(path.join(root, "app", "h29-signals", "page.tsx"), "utf8");
-assert.ok(h29Page.includes("{!isReplay && <AutoRefresh interval={60000} />}"), "H29 Signals must guard AutoRefresh with !isReplay and 60s cadence");
-assert.ok(h29Page.includes("sources=h29_signals&lastN=1"), "H29 Signals must push sources=h29_signals&lastN=1 upstream");
+assert.ok(!h29Page.includes("fetchInternalApi"), "H29 Signals must not make internal HTTP loopback calls");
+assert.ok(!h29Page.includes("<AutoRefresh"), "H29 Signals must refresh only the signal table, not full-page router.refresh");
+assert.ok(h29Page.includes("getLiveH29SignalsDirect"), "H29 Signals must use shared direct server loader");
+const sigClientCheck = fs.readFileSync(path.join(root, "app", "h29-signals", "H29SignalsClient.tsx"), "utf8");
+assert.ok(sigClientCheck.includes("sessionPollingDelay(dateStr, 60_000)"), "H29SignalsClient must guard 60s table refresh with sessionPollingDelay");
+assert.ok(sigClientCheck.includes("sources=h29_signals&lastN=1"), "H29SignalsClient must push sources=h29_signals&lastN=1 upstream");
 
 // 5. Verify NavSidebar links to /h29-signals
 const navSrc = fs.readFileSync(path.join(root, "components", "NavSidebar.tsx"), "utf8");

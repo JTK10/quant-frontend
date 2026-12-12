@@ -1,7 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { fetchJsonShared, readSwrCache, subscribeSwrBroadcast, writeSwrCache } from "@/utils/clientSwrCache";
+import { sessionPollingDelay } from "@/utils/sessionPolling";
 import styles from "./h29-signals.module.css";
 
 export type H29SignalRow = {
@@ -50,20 +52,105 @@ const fmtRs = (v: number | null | undefined) =>
   v === null || v === undefined ? "—" : `${v >= 0 ? "+" : "−"}₹${Math.abs(Math.round(v)).toLocaleString("en-IN")}`;
 
 export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, rows, lastCut, vixChg, asOf, feedError }: Props) {
+  const swrKey = `h29_signals:${dateStr}`;
   // Retain last successful same-date live snapshot on transient refresh failure; reset on date change.
-  const [cache, setCache] = useState<{ date: string; asOf: number; rows: H29SignalRow[]; error: string | null }>({
+  const [cache, setCache] = useState<{ date: string; asOf: number; rows: H29SignalRow[]; lastCut: string; vixChg: number | null; error: string | null }>(() => ({
     date: dateStr,
     asOf,
     rows,
+    lastCut,
+    vixChg,
     error: feedError,
-  });
+  }));
 
   let active = cache;
-  if (cache.date !== dateStr || cache.asOf !== asOf || cache.error !== feedError) {
+  if (cache.date !== dateStr || (asOf > cache.asOf && asOf > 0)) {
     const nextRows = feedError ? (cache.date === dateStr ? cache.rows : []) : rows;
-    active = { date: dateStr, asOf, rows: nextRows, error: feedError };
+    active = { date: dateStr, asOf, rows: nextRows, lastCut, vixChg, error: feedError };
     setCache(active);
   }
+
+  useEffect(() => {
+    if (!isReplay && !feedError && rows.length) {
+      writeSwrCache(swrKey, { rows, lastCut, vixChg, asOf });
+    } else if (!isReplay && feedError && !active.rows.length) {
+      const cached = readSwrCache<{ rows: H29SignalRow[]; lastCut: string; vixChg: number | null; asOf: number }>(swrKey);
+      if (cached?.rows?.length) {
+        setCache({ date: dateStr, asOf: cached.asOf, rows: cached.rows, lastCut: cached.lastCut, vixChg: cached.vixChg, error: feedError });
+      }
+    }
+  }, [dateStr, isReplay, feedError, rows, lastCut, vixChg, asOf, swrKey]);
+
+  // Refresh ONLY the signal table every 60s during IST market hours while visible (zero full-page router.refresh).
+  useEffect(() => {
+    if (isReplay) return;
+    let dead = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let lastAt = Date.now();
+
+    const applyRaw = (data: unknown) => {
+      if (dead || !Array.isArray(data)) return;
+      const snaps = (data as Record<string, unknown>[])
+        .filter((d) => d && (d.source === "h29_signals" || d.cap === "H29_SIGNALS"))
+        .sort((a, b) => Number(b.ts ?? 0) - Number(a.ts ?? 0));
+      const latest = snaps[0];
+      const nextRows = Array.isArray(latest?.rows) ? (latest.rows as H29SignalRow[]) : [];
+      const nextCut = typeof latest?.cut === "string" ? latest.cut : "";
+      const nextVix = typeof latest?.vix_chg_open === "number" ? latest.vix_chg_open : null;
+      const now = Date.now();
+      writeSwrCache(swrKey, { rows: nextRows, lastCut: nextCut, vixChg: nextVix, asOf: now });
+      setCache({ date: dateStr, asOf: now, rows: nextRows, lastCut: nextCut, vixChg: nextVix, error: null });
+    };
+
+    const unsub = subscribeSwrBroadcast<unknown>(swrKey, applyRaw);
+
+    const pull = async () => {
+      if (dead || document.hidden || sessionPollingDelay(dateStr, 60_000) === null) return;
+      lastAt = Date.now();
+      try {
+        const data = await fetchJsonShared<unknown>(
+          swrKey,
+          `/api/panther-signals?date=${encodeURIComponent(dateStr)}&sources=h29_signals&lastN=1`,
+          { cache: "default" },
+        );
+        applyRaw(data);
+      } catch {
+        if (!dead) {
+          setCache((prev) => ({
+            ...prev,
+            error: "Unable to refresh live H29 signals. Previously loaded signals remain visible.",
+          }));
+        }
+      }
+    };
+
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (dead || document.hidden) return;
+      const delay = sessionPollingDelay(dateStr, 60_000);
+      if (delay === null) return;
+      timer = setTimeout(() => {
+        void pull().finally(schedule);
+      }, delay);
+    };
+
+    const onVis = () => {
+      if (!document.hidden && sessionPollingDelay(dateStr, 60_000) !== null && Date.now() - lastAt >= 45_000) {
+        void pull();
+      }
+      schedule();
+    };
+
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      unsub();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [dateStr, isReplay, swrKey]);
 
   const [filter, setFilter] = useState<"ALL" | "PICK1" | "BULL" | "BEAR">("ALL");
   const [query, setQuery] = useState("");

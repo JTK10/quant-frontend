@@ -20,9 +20,11 @@ for (const act of ["MANUAL_TRADE", "TAKE_PROFIT", "CLOSE_ALL", "KILL_BOT", "RESU
   assert.ok(r29Ctrl.includes(act), `r29-control must allow ${act}`);
 }
 
-// 3. /api/rvol-surge passes through on_deck and sectors
-const rvolRoute = fs.readFileSync(path.join(root, "app", "api", "rvol-surge", "route.ts"), "utf8");
-assert.ok(rvolRoute.includes("on_deck") && rvolRoute.includes("sectors"), "/api/rvol-surge must pass through on_deck and sectors");
+// 3. Shared rvolSurgeFeed passes through on_deck and sectors & /r29-signals avoids internal HTTP loopback
+const rvolFeed = fs.readFileSync(path.join(root, "utils", "rvolSurgeFeed.ts"), "utf8");
+assert.ok(rvolFeed.includes("on_deck") && rvolFeed.includes("sectors"), "rvolSurgeFeed must pass through on_deck and sectors");
+const r29PageSrc = fs.readFileSync(path.join(root, "app", "r29-signals", "page.tsx"), "utf8");
+assert.ok(!r29PageSrc.includes("fetchInternalApi"), "/r29-signals must use shared server loader directly");
 
 // 4. NavSidebar includes /r29-signals
 const navSrc = fs.readFileSync(path.join(root, "components", "NavSidebar.tsx"), "utf8");
