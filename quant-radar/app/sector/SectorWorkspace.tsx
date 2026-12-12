@@ -6,7 +6,15 @@ export default function SectorWorkspace({date}:{date:string}){
  const sync=()=>frame.current?.contentWindow?.postMessage({type:'SECTOR_WATCHLIST',symbols:readChartWatchlist()},window.location.origin);
  useEffect(()=>{
   const receive=(event:MessageEvent)=>{
-   if(event.origin!==window.location.origin||event.source!==frame.current?.contentWindow||event.data?.type!=='SECTOR_ADD_WATCHLIST')return;
+   if(event.origin!==window.location.origin||event.source!==frame.current?.contentWindow)return;
+   if(event.data?.type==='SECTOR_HOVER_SYMBOL'){
+    const fRect=frame.current?.getBoundingClientRect();
+    const r=event.data.rect;
+    const rect=fRect&&r?{left:fRect.left+r.left,right:fRect.left+r.right,top:fRect.top+r.top,bottom:fRect.top+r.bottom}:undefined;
+    window.dispatchEvent(new CustomEvent('quant-mini-chart-hover',{detail:{symbol:event.data.symbol||null,rect}}));
+    return;
+   }
+   if(event.data?.type!=='SECTOR_ADD_WATCHLIST')return;
    const symbol=event.data.symbol;if(typeof symbol!=='string'||!/^\w[\w& .-]{0,39}$/.test(symbol))return;
    addChartWatchlistSymbol(symbol);sync();
   };
