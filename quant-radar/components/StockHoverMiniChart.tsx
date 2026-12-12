@@ -22,7 +22,7 @@ type CachedBars = {
 };
 
 const STREAM_URL = process.env.NEXT_PUBLIC_CHART_STREAM_URL ?? "wss://140.238.241.210.sslip.io";
-const HOVER_DELAY_MS = 350;
+const HOVER_DELAY_MS = 220;
 const CACHE_TTL_MS = 120_000;
 const MAX_CACHE_ENTRIES = 40;
 const TICKER_RE = /^[A-Z][A-Z0-9&-]{1,14}$/;
@@ -93,12 +93,28 @@ function parseBarsFromSnapshot(symbol: string, rawBars: unknown[]): CachedBars |
   };
 }
 
+function cleanTickerParam(raw: string | null): string | null {
+  if (!raw) return null;
+  const s = raw
+    .trim()
+    .toUpperCase()
+    .replace(/^(NSE|BSE):/, "")
+    .replace(/-(EQ|BE|BZ|SM|ST|INDEX)$/, "");
+  if (TICKER_RE.test(s) && !IGNORED_WORDS.has(s)) return s;
+  return null;
+}
+
 function extractSymbolFromElement(target: EventTarget | null): { symbol: string; el: HTMLElement } | null {
   if (!(target instanceof Element)) return null;
   const explicit = target.closest<HTMLElement>("[data-mini-chart]");
   if (explicit) {
-    const s = (explicit.dataset.miniChart || "").trim().toUpperCase();
-    if (TICKER_RE.test(s)) return { symbol: s, el: explicit };
+    const s = cleanTickerParam(explicit.dataset.miniChart || "");
+    if (s) return { symbol: s, el: explicit };
+  }
+  const stockSpan = target.closest<HTMLElement>(".stock-name");
+  if (stockSpan) {
+    const s = cleanTickerParam((stockSpan.textContent || "").replace(/[^A-Za-z0-9&-]/g, ""));
+    if (s) return { symbol: s, el: stockSpan };
   }
   const link = target.closest<HTMLAnchorElement>("a[href]");
   if (!link) return null;
@@ -106,15 +122,22 @@ function extractSymbolFromElement(target: EventTarget | null): { symbol: string;
   if (href.includes("/chart-link?symbol=") || href.includes("/charts?symbol=")) {
     try {
       const u = new URL(href, window.location.origin);
-      const s = (u.searchParams.get("symbol") || "").trim().toUpperCase();
-      if (TICKER_RE.test(s) && !IGNORED_WORDS.has(s)) return { symbol: s, el: link };
+      const s = cleanTickerParam(u.searchParams.get("symbol"));
+      if (s) return { symbol: s, el: link };
     } catch {
       return null;
     }
   }
-  if (href.includes("tradingcharts.co/terminal")) {
-    const txt = (link.textContent || "").trim().toUpperCase().replace(/[^A-Z0-9&-]/g, "");
-    if (TICKER_RE.test(txt) && !IGNORED_WORDS.has(txt)) return { symbol: txt, el: link };
+  if (href.includes("tradingcharts.co/terminal") || href.includes("tradingview.com/chart")) {
+    try {
+      const u = new URL(href, window.location.origin);
+      const fromParam = cleanTickerParam(u.searchParams.get("symbol"));
+      if (fromParam) return { symbol: fromParam, el: link };
+    } catch {
+      // fall through to textContent
+    }
+    const txt = cleanTickerParam((link.textContent || "").replace(/[^A-Za-z0-9&-]/g, ""));
+    if (txt) return { symbol: txt, el: link };
   }
   return null;
 }
@@ -257,7 +280,7 @@ export default function StockHoverMiniChart() {
             setState({ symbol, status: "empty", data: null });
           }
         },
-        () => {},
+        () => { },
         true, // ONE-SHOT snapshot directly from VM1 (auto-closes, 0 Vercel calls!)
       );
     };
@@ -327,7 +350,7 @@ export default function StockHoverMiniChart() {
         left: popup.x,
         top: popup.y,
         width: 318,
-        zIndex: 70,
+        zIndex: 9999,
         pointerEvents: "none",
       }}
       className="rounded-xl border border-cyan-800/70 bg-[#0b121d]/95 p-2.5 shadow-2xl backdrop-blur-sm"

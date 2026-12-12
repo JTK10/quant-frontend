@@ -316,7 +316,7 @@ export default function H29SignalsClient({ dateStr, isReplay, hasArchiveDay, row
                     </span>
                   </td>
                   <td>{r.cut}</td>
-                  <td><strong>{r.sym}</strong></td>
+                  <td><strong data-mini-chart={r.sym}>{r.sym}</strong></td>
                   <td><span className={r.side === "BULL" ? styles.bullBadge : styles.bearBadge}>{r.side}</span></td>
                   <td className={styles.muted}>{r.sector}</td>
                   <td>PB{r.pb_num}</td>

@@ -120,9 +120,9 @@ export default function IntradayBoostClient({
     selectedCut === null
       ? cuts.length - 1
       : Math.max(
-          0,
-          cuts.findIndex(([c]) => c === selectedCut),
-        );
+        0,
+        cuts.findIndex(([c]) => c === selectedCut),
+      );
   const isLatest = selectedCut === null || active === cuts.length - 1;
   const baseSnap = cuts[active]?.[1];
   const baseCut = cuts[active]?.[0] || "";
@@ -611,7 +611,7 @@ export default function IntradayBoostClient({
                       <td className="rank">{i + 1}</td>
                       <td>
                         <div className="stock-actions">
-                          <span className="stock-name">{r.symbol}</span>
+                          <span className="stock-name" data-mini-chart={r.symbol}>{r.symbol}</span>
                           {(() => {
                             const sg = surgeBySym.get(r.symbol);
                             const st = sg?.bar_hm || r.surgeTime;
@@ -964,7 +964,7 @@ export default function IntradayBoostClient({
                             <span className={`ib-sc-side ${s.side.toLowerCase()}`}>{s.side}</span>
                           </div>
                           <div className="ib-sc-mid">
-                            <b>{s.sym}</b>
+                            <b data-mini-chart={s.sym}>{s.sym}</b>
                             <span className="ib-sc-px">₹{s.entry.toFixed(1)}</span>
                           </div>
                           <div className="ib-sc-meta">
@@ -1008,7 +1008,7 @@ export default function IntradayBoostClient({
                               <span className={`ib-sc-side ${s.side.toLowerCase()}`}>{s.side}</span>
                             </div>
                             <div className="ib-sc-mid">
-                              <b>{s.sym}</b>
+                              <b data-mini-chart={s.sym}>{s.sym}</b>
                               <span className="ib-sc-px">₹{s.entry.toFixed(1)}</span>
                             </div>
                             <div className="ib-sc-meta">
