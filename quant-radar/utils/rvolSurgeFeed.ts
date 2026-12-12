@@ -22,8 +22,29 @@ function currentIstParts(now = Date.now()) {
   return {
     date: `${p.year}-${p.month}-${p.day}`,
     weekday: p.weekday,
+    hh: Number(p.hour),
+    mm: Number(p.minute),
     hm: `${p.hour}:${p.minute}`,
   };
+}
+
+function bucketStr(hh: number, mm: number): string {
+  const total = Math.max(9 * 60 + 30, hh * 60 + Math.floor(mm / 5) * 5);
+  return `${String(Math.floor(total / 60)).padStart(2, "0")}${String(total % 60).padStart(2, "0")}`;
+}
+
+async function fetchLatestFormingBucket(signalsUrl: string, token: string, sigDate: string, hh: number, mm: number): Promise<any | null> {
+  const curBkt = bucketStr(hh, mm);
+  const curDoc = await fetchLatestSrc(signalsUrl, token, sigDate, `rvol_surge_live_${curBkt}`);
+  if (curDoc) return curDoc;
+  if (mm % 5 === 0) {
+    const prevMins = hh * 60 + mm - 5;
+    if (prevMins >= 9 * 60 + 30) {
+      const prevBkt = bucketStr(Math.floor(prevMins / 60), prevMins % 60);
+      return await fetchLatestSrc(signalsUrl, token, sigDate, `rvol_surge_live_${prevBkt}`);
+    }
+  }
+  return null;
 }
 
 async function fetchLatestSrc(signalsUrl: string, token: string, sigDate: string, src: string): Promise<any | null> {
@@ -89,7 +110,7 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
     const sigDate = date.replace(/-/g, "");
     const [confDoc, liveDoc] = await Promise.all([
       fetchLatestSrc(signalsUrl, token, sigDate, "rvol_surge"),
-      isFormingWindow ? fetchLatestSrc(signalsUrl, token, sigDate, "rvol_surge_live") : Promise.resolve(null),
+      isFormingWindow ? fetchLatestFormingBucket(signalsUrl, token, sigDate, ist.hh, ist.mm) : Promise.resolve(null),
     ]);
 
     const confirmed = Array.isArray(confDoc?.confirmed) ? confDoc.confirmed : [];

@@ -3,28 +3,13 @@ import { AutoRefresh, DatePicker } from "@/components/Controls";
 import KairosClient from "./KairosClient";
 import { KairosH29Replay } from "./Kairos29Replay";
 import { resolveDate, type DateSearchParams } from "@/utils/date";
-import { getInternalApiUrl, fetchInternalApi } from "@/utils/internalApi";
+import { getKairosEventsDirect } from "@/utils/kairosFeed";
 import Link from "next/link";
-import { compactKairosEvents, kairosSource, resolveKairosEngine, type KairosEngine, type KairosEvent } from "@/utils/kairos";
+import { kairosSource, resolveKairosEngine, type KairosEvent } from "@/utils/kairos";
 import styles from "./kairos.module.css";
 
 export const dynamic = "force-dynamic";
 const KAIROS_H29_LAUNCH_DATE = "2026-11-30";
-
-async function getKairosEvents(dateStr: string, engine: KairosEngine) {
-  try {
-    const sourcesQuery = engine === "manual" ? "kairos_h29,kairos_r29" : engine;
-    const url = await getInternalApiUrl(`/api/panther-signals?date=${encodeURIComponent(dateStr)}&sources=${sourcesQuery}`);
-    const response = await fetchInternalApi(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`Kairos route failed: ${response.status}`);
-    const data: KairosEvent[] = await response.json();
-    if (!Array.isArray(data)) throw new Error("Invalid Kairos response");
-    return { events: compactKairosEvents(data, engine), asOf: Date.now(), error: null };
-  } catch (err) {
-    console.error("Error fetching KAIROS events:", err);
-    return { events: [] as KairosEvent[], asOf: Date.now(), error: "Unable to refresh this session. Previously received trades remain visible." };
-  }
-}
 
 export default async function KairosPage({ searchParams }: { searchParams: DateSearchParams }) {
   const dateStr = await resolveDate(searchParams);
@@ -36,7 +21,7 @@ export default async function KairosPage({ searchParams }: { searchParams: DateS
   const h29Replay = h29 && dateStr < KAIROS_H29_LAUNCH_DATE;
   const { events, asOf, error } = h29Replay
     ? { events: [] as KairosEvent[], asOf: 0, error: null }
-    : await getKairosEvents(dateStr, engine);
+    : await getKairosEventsDirect(dateStr, engine);
   const live = events.some((e) => kairosSource(e) !== null && e.mode === "live");
 
   return (

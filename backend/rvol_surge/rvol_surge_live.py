@@ -1227,11 +1227,13 @@ async def tick_forming(client, cfg: dict, ords_token_fn) -> str | None:
     if not should_pub:
         return None
 
+    bkt = f"{now.hour:02d}{(now.minute // 5) * 5:02d}"
     live_doc = {
-        "source": "rvol_surge_live",
+        "source": f"rvol_surge_live_{bkt}",
         "cap": "RVOL_SURGE_LIVE",
         "sig_date": day.replace("-", ""),
         "date": day,
+        "bucket": bkt,
         "ts": round(now_ts, 3),
         "forming": matches,
         "forming_meta": meta,
