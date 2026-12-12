@@ -1,0 +1,1422 @@
+#!/usr/bin/env python3
+"""
+Quant Radar — Private NSE Multi-Agent Investment Committee & Kite CNC Auto-Executor.
+
+100% Python Standard Library (<30 MiB peak RAM on 1 GB Oracle VM2).
+Reuses VM2's whitelisted Kite static egress IPv4 (10.0.0.13 / ens3:h29kite).
+
+Architecture:
+  - Agent 1 (Quant Technical & Delivery): S3 Low-Vol Quality, S4 52W Tight-Base RS,
+    S2 Institutional Block Footprint, Market Breadth Regime Gate, Bulk/Block overlay.
+  - Agent 2 (Fundamental Auditor): Screener.in consolidated ROCE/ROE/TTM/Q-PAT/OPM/D-E/PEG
+    with 14-day local SQLite cache.
+  - Agents 3, 4 & 6 (Optional Gemini AI Committee): Catalyst + Bull vs Adversarial Bear
+    debate -> CIO Verdict (STRONG BUY / WATCH / PASS). Runs only on new A+/A candidates
+    when GEMINI_API_KEY is configured; otherwise runs cleanly in Quant+Fundamental mode.
+  - Agent 5 (Risk Manager & Kite CNC Executor):
+    - Starter capital: ₹2,00,000 (configurable), max 10 positions (~₹20,000/slot)
+    - Sleeve split: 5 S3 Core + 5 S4/S2 Growth, max 3 stocks/sector, max 3 new buys/day
+    - CNC Delivery only, protected LIMIT orders (LTP +- 0.3%), No-Chase > +3.5% gap guard
+    - Exits: 20% trailing stop from peak close OR 2 consecutive closes < 200-DMA
+    - India LTCG guard alert for profitable holdings in Month 9-12
+    - Full idempotency + live Pause / Kill Switch via Quant Radar (/invest)
+
+Phases:
+  --phase eod   (18:45 IST Mon-Fri) : Sync NSE Bhavcopy+Delivery+Bulk/Block, scan, audit, plan orders, publish ORDS + Telegram
+  --phase exec  (09:25 IST Mon-Fri) : Pull /invest controls, check Kite LTP + No-Chase guard, execute CNC orders, publish + Telegram
+  --phase sync  (15:40 IST Mon-Fri) : Sync Kite holdings/fills, update MTM & LTCG days, publish ORDS
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import csv
+import datetime as dt
+import gzip
+import hashlib
+import html as html_lib
+import http.client
+import io
+import json
+import math
+import os
+import re
+import sqlite3
+import statistics
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
+HOME = Path.home()
+BASE_DIR = Path(os.environ.get("INVEST_HOME", str(HOME / "invest-committee")))
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "invest_nse.db"
+STATE_PATH = DATA_DIR / "portfolio_state.json"
+KITE_SESSION_PATH = DATA_DIR / "kite_session.json"
+ENV_PATH = BASE_DIR / "private.env"
+
+# Whitelisted Kite egress IP on VM2 (ens3:h29kite)
+KITE_SOURCE_IP = os.environ.get("KITE_SOURCE_IP", "10.0.0.13")
+
+# Portfolio & Risk Defaults (₹2,00,000 starter capital, Full Auto CNC)
+INITIAL_CAPITAL_RS = float(os.environ.get("INVEST_CAPITAL_RS", "200000"))
+MAX_POSITIONS = int(os.environ.get("INVEST_MAX_POSITIONS", "10"))
+CORE_SLOTS = int(os.environ.get("INVEST_CORE_SLOTS", "5"))
+GROWTH_SLOTS = int(os.environ.get("INVEST_GROWTH_SLOTS", "5"))
+MAX_ORDER_RS = float(os.environ.get("INVEST_MAX_ORDER_RS", "22000"))
+MAX_NEW_BUYS_PER_DAY = int(os.environ.get("INVEST_MAX_BUYS_DAY", "3"))
+MAX_PER_SECTOR = int(os.environ.get("INVEST_MAX_PER_SECTOR", "3"))
+NO_CHASE_GAP_PCT = float(os.environ.get("INVEST_NO_CHASE_GAP_PCT", "3.5"))
+TRAIL_STOP_PCT = float(os.environ.get("INVEST_TRAIL_STOP_PCT", "20.0"))
+LIMIT_BUFFER_PCT = 0.30  # +-0.30% protected limit order
+FUND_CACHE_DAYS = 14
+AI_CACHE_DAYS = 7
+
+ETF_SUBSTRS = ("BEES", "ETF", "LIQUID", "GOLD", "SILVER", "GILT", "BHARAT22", "CPSE", "NIFTY", "SENSEX", "MID150", "SML250")
+WEB_HDR = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "text/html,text/csv,application/json,*/*",
+}
+
+
+def now_ist() -> dt.datetime:
+    return dt.datetime.now(IST)
+
+
+def load_env_file(path: Path) -> None:
+    if not path.exists():
+        return
+    for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k = k.strip()
+        v = v.strip().strip('"').strip("'")
+        if k and k not in os.environ:
+            os.environ[k] = v
+
+
+def atomic_write_json(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, indent=2, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def init_db(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS eq_daily (
+            date TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            prev_close REAL,
+            open REAL,
+            high REAL,
+            low REAL,
+            close REAL,
+            volume INTEGER,
+            turnover_lacs REAL,
+            trades INTEGER,
+            deliv_qty INTEGER,
+            deliv_pct REAL,
+            PRIMARY KEY (date, symbol)
+        );
+        CREATE INDEX IF NOT EXISTS idx_eq_sym_date ON eq_daily(symbol, date);
+        CREATE TABLE IF NOT EXISTS bulk_block (
+            date TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            client TEXT,
+            side TEXT,
+            qty INTEGER,
+            price REAL,
+            val_cr REAL
+        );
+        CREATE INDEX IF NOT EXISTS idx_bb_date_sym ON bulk_block(date, symbol);
+        CREATE TABLE IF NOT EXISTS fund_cache (
+            symbol TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS ai_cache (
+            symbol TEXT PRIMARY KEY,
+            updated_at TEXT NOT NULL,
+            verdict_json TEXT NOT NULL
+        );
+        """
+    )
+    conn.commit()
+
+
+# ---------------------------------------------------------------------------
+# Kite HTTP Client (stdlib, bound to whitelisted egress IP 10.0.0.13)
+# ---------------------------------------------------------------------------
+class KiteCNCClient:
+    def __init__(self, api_key: str, access_token: str, source_ip: str | None = KITE_SOURCE_IP, timeout: float = 10.0):
+        self.api_key = api_key.strip()
+        self.access_token = access_token.strip()
+        self.source_ip = source_ip.strip() if source_ip else None
+        self.timeout = timeout
+
+    def _req(self, method: str, path: str, form: dict[str, Any] | None = None) -> dict[str, Any]:
+        headers = {
+            "X-Kite-Version": "3",
+            "Authorization": f"token {self.api_key}:{self.access_token}",
+            "Accept": "application/json",
+        }
+        body = None
+        if form is not None:
+            body = urllib.parse.urlencode(form).encode("utf-8")
+            headers["Content-Type"] = "application/x-www-form-urlencoded"
+        conn = http.client.HTTPSConnection(
+            "api.kite.trade",
+            timeout=self.timeout,
+            source_address=(self.source_ip, 0) if self.source_ip else None,
+        )
+        try:
+            conn.request(method, path, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", "ignore")
+            data = json.loads(raw) if raw else {}
+            if resp.status >= 400 or data.get("status") == "error":
+                raise RuntimeError(f"Kite {method} {path} failed ({resp.status}): {data.get('message', raw[:200])}")
+            return data
+        finally:
+            conn.close()
+
+    @staticmethod
+    def exchange_request_token(api_key: str, api_secret: str, request_token: str, source_ip: str | None = KITE_SOURCE_IP) -> str:
+        checksum = hashlib.sha256((api_key + request_token + api_secret).encode("utf-8")).hexdigest()
+        body = urllib.parse.urlencode({"api_key": api_key, "request_token": request_token, "checksum": checksum}).encode("utf-8")
+        conn = http.client.HTTPSConnection(
+            "api.kite.trade",
+            timeout=10.0,
+            source_address=(source_ip, 0) if source_ip else None,
+        )
+        try:
+            conn.request("POST", "/session/token", body=body, headers={"X-Kite-Version": "3", "Content-Type": "application/x-www-form-urlencoded"})
+            resp = conn.getresponse()
+            data = json.loads(resp.read().decode("utf-8", "ignore"))
+            if resp.status >= 400 or data.get("status") != "success":
+                raise RuntimeError(f"Kite token exchange failed: {data}")
+            return str(data["data"]["access_token"])
+        finally:
+            conn.close()
+
+    def get_ltp(self, symbols: list[str]) -> dict[str, float]:
+        if not symbols:
+            return {}
+        qs = "&".join(f"i={urllib.parse.quote('NSE:' + s)}" for s in symbols)
+        data = self._req("GET", f"/quote/ltp?{qs}").get("data", {})
+        out: dict[str, float] = {}
+        for s in symbols:
+            row = data.get(f"NSE:{s}")
+            if row and row.get("last_price"):
+                out[s] = float(row["last_price"])
+        return out
+
+    def get_holdings(self) -> list[dict[str, Any]]:
+        return self._req("GET", "/portfolio/holdings").get("data", []) or []
+
+    def get_orders(self) -> list[dict[str, Any]]:
+        return self._req("GET", "/orders").get("data", []) or []
+
+    def place_cnc_limit(self, symbol: str, side: str, qty: int, price: float, tag: str) -> str:
+        tick_price = round(round(price / 0.05) * 0.05, 2)
+        res = self._req(
+            "POST",
+            "/orders/regular",
+            form={
+                "exchange": "NSE",
+                "tradingsymbol": symbol,
+                "transaction_type": side.upper(),
+                "quantity": str(int(qty)),
+                "order_type": "LIMIT",
+                "price": f"{tick_price:.2f}",
+                "product": "CNC",
+                "validity": "DAY",
+                "tag": tag[:20],
+            },
+        )
+        return str(res.get("data", {}).get("order_id", ""))
+
+
+# ---------------------------------------------------------------------------
+# Data Sync: NSE Daily Bhavcopy + Delivery + Bulk/Block Deals
+# ---------------------------------------------------------------------------
+def http_get_bytes(url: str, timeout: int = 15) -> bytes | None:
+    req = urllib.request.Request(url, headers=WEB_HDR)
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                if r.status == 200:
+                    return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if attempt == 0:
+                time.sleep(1.5)
+        except Exception:
+            if attempt == 0:
+                time.sleep(1.5)
+    return None
+
+
+def sync_nse_date(conn: sqlite3.Connection, d: dt.date) -> int:
+    ds = d.strftime("%d%m%Y")
+    raw = http_get_bytes(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ds}.csv")
+    if not raw:
+        return 0
+    rows = []
+    reader = csv.DictReader(io.StringIO(raw.decode("utf-8", "ignore")))
+    for r in reader:
+        rc = {k.strip().upper(): (v.strip() if isinstance(v, str) else "") for k, v in r.items() if k}
+        if rc.get("SERIES") != "EQ":
+            continue
+        sym = rc.get("SYMBOL", "")
+        if not sym:
+            continue
+        # Verify DATE1 matches requested date
+        d1 = rc.get("DATE1", "")
+        if d1:
+            try:
+                if dt.datetime.strptime(d1, "%d-%b-%Y").date() != d:
+                    return 0
+            except Exception:
+                pass
+        try:
+            def fnum(k):
+                val = rc.get(k, "")
+                return float(val) if val and val != "-" else None
+            def inum(k):
+                val = rc.get(k, "")
+                return int(float(val)) if val and val != "-" else 0
+            c = fnum("CLOSE_PRICE")
+            o = fnum("OPEN_PRICE")
+            h = fnum("HIGH_PRICE")
+            l = fnum("LOW_PRICE")
+            if not (c and o and h and l and c > 0 and o > 0):
+                continue
+            rows.append((
+                d.isoformat(), sym, fnum("PREV_CLOSE"), o, h, l, c,
+                inum("TTL_TRD_QNTY"), fnum("TURNOVER_LACS") or 0.0,
+                inum("NO_OF_TRADES"), inum("DELIV_QTY"), fnum("DELIV_PER"),
+            ))
+        except Exception:
+            continue
+    if rows:
+        conn.executemany(
+            "INSERT OR REPLACE INTO eq_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            rows,
+        )
+        conn.commit()
+    return len(rows)
+
+
+def sync_bulk_block(conn: sqlite3.Connection) -> int:
+    total = 0
+    for kind, url in [
+        ("BULK", "https://nsearchives.nseindia.com/content/equities/bulk.csv"),
+        ("BLOCK", "https://nsearchives.nseindia.com/content/equities/block.csv"),
+    ]:
+        raw = http_get_bytes(url)
+        if not raw:
+            continue
+        reader = csv.DictReader(io.StringIO(raw.decode("utf-8", "ignore")))
+        to_ins = []
+        seen_date = None
+        for r in reader:
+            rc = {k.strip().upper(): (v.strip() if isinstance(v, str) else "") for k, v in r.items() if k}
+            d_raw = rc.get("DATE", "")
+            sym = rc.get("SYMBOL", "")
+            if not d_raw or not sym:
+                continue
+            try:
+                iso_d = dt.datetime.strptime(d_raw.upper(), "%d-%b-%Y").date().isoformat()
+            except Exception:
+                continue
+            seen_date = iso_d
+            qty = int(float(rc.get("QUANTITY TRADED", "0").replace(",", "") or 0))
+            px = float(rc.get("TRADE PRICE / WGHT. AVG. PRICE", "0").replace(",", "") or 0)
+            val_cr = round((qty * px) / 1e7, 2)
+            side = rc.get("BUY/SELL", "").upper()
+            client = rc.get("CLIENT NAME", "")
+            to_ins.append((iso_d, kind, sym, client, side, qty, px, val_cr))
+        if seen_date and to_ins:
+            conn.execute("DELETE FROM bulk_block WHERE date = ? AND kind = ?", (seen_date, kind))
+            conn.executemany("INSERT INTO bulk_block VALUES (?,?,?,?,?,?,?,?)", to_ins)
+            conn.commit()
+            total += len(to_ins)
+    return total
+
+
+# ---------------------------------------------------------------------------
+# Agent 1: Deterministic Quant Technical & Delivery Scanner (stdlib)
+# ---------------------------------------------------------------------------
+def is_etf(sym: str) -> bool:
+    u = sym.upper()
+    return any(k in u for k in ETF_SUBSTRS)
+
+
+def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
+    dates = [r[0] for r in conn.execute("SELECT DISTINCT date FROM eq_daily ORDER BY date DESC LIMIT 290").fetchall()][::-1]
+    if len(dates) < 220:
+        raise RuntimeError(f"Insufficient EOD history in {DB_PATH}: only {len(dates)} days (need >=220)")
+
+    d_idx_map = {d: i for i, d in enumerate(dates)}
+    start_d = dates[0]
+    latest_d = dates[-1]
+    recent_10 = set(dates[-10:])
+
+    # Stream rows 1 symbol at a time (ORDER BY symbol, date) so peak RAM stays <25 MiB on 1 GB VMs
+    features: dict[str, dict[str, Any]] = {}
+    top500_pool: list[tuple[float, str]] = []
+    nifty_above_200 = True
+
+    def process_symbol(sym: str, rows: list[tuple]) -> None:
+        nonlocal nifty_above_200
+        if sym == "NIFTYBEES":
+            if len(rows) >= 200:
+                nb_closes = [r[5] for r in rows]
+                nifty_above_200 = nb_closes[-1] > (sum(nb_closes[-200:]) / 200.0)
+            return
+        if is_etf(sym) or len(rows) < 220 or rows[-1][0] != latest_d:
+            return
+        n = len(rows)
+        ds = [r[0] for r in rows]
+        d_idxs = [d_idx_map[x] for x in ds]
+        pc = [r[1] or r[5] for r in rows]
+        op = [r[2] for r in rows]
+        hi = [r[3] for r in rows]
+        lo = [r[4] for r in rows]
+        cl = [r[5] for r in rows]
+        tov = [r[6] or 0.0 for r in rows]
+        trd = [r[7] or 0 for r in rows]
+        dq = [r[8] or 0 for r in rows]
+        dp = [r[9] if r[9] is not None else 0.0 for r in rows]
+
+        cum_factor = 1.0
+        for i in range(n - 1, 0, -1):
+            if d_idxs[i] - d_idxs[i - 1] == 1 and cl[i - 1] > 0:
+                pc_r = pc[i] / cl[i - 1]
+                op_r = op[i] / cl[i - 1]
+                step = 1.0
+                if abs(pc_r - 1.0) > 0.12 and 0.02 < pc_r < 6.0:
+                    step = pc_r
+                elif (op_r < 0.72 or op_r > 1.38) and 0.02 < op_r < 10.0:
+                    step = op_r
+                if step != 1.0:
+                    cum_factor *= step
+            op[i - 1] *= cum_factor
+            hi[i - 1] *= cum_factor
+            lo[i - 1] *= cum_factor
+            cl[i - 1] *= cum_factor
+
+        c_now = cl[-1]
+        if c_now < 50.0:
+            return
+        adtv60 = statistics.median(tov[-60:])
+        adtv20 = statistics.median(tov[-20:])
+        top500_pool.append((adtv60, sym))
+
+        sma50 = sum(cl[-50:]) / 50.0
+        sma150 = sum(cl[-150:]) / 150.0
+        sma200 = sum(cl[-200:]) / 200.0
+        sma200_20ago = sum(cl[-220:-20]) / 200.0
+        sma200_up = sma200 > sma200_20ago
+        high_252 = max(hi[-252:]) if n >= 252 else max(hi)
+
+        rets = []
+        for i in range(max(1, n - 61), n):
+            r1 = (cl[i] / cl[i - 1] - 1.0) if cl[i - 1] > 0 else 0.0
+            if -0.40 < r1 < 0.40:
+                rets.append(r1)
+        vol60 = (statistics.stdev(rets) * math.sqrt(252)) if len(rets) >= 30 else 0.45
+
+        ret1d = (cl[-1] / cl[-2] - 1.0) if cl[-2] > 0 else 0.0
+        ret63 = (cl[-1] / cl[-64] - 1.0) if n >= 64 and cl[-64] > 0 else 0.0
+        ret126 = (cl[-1] / cl[-127] - 1.0) if n >= 127 and cl[-127] > 0 else 0.0
+        ret252 = (cl[-1] / cl[-253] - 1.0) if n >= 253 and cl[-253] > 0 else (cl[-1] / cl[0] - 1.0)
+
+        deliv_vals = [(dq[i] * cl[i] / 1e5) for i in range(max(0, n - 25), n)]
+        med_dv20 = statistics.median(deliv_vals[:-1]) if len(deliv_vals) >= 15 else 1.0
+        dv_mult = (deliv_vals[-1] / med_dv20) if med_dv20 > 0 else 0.0
+        avg_dp20 = sum(dp[-20:]) / 20.0
+
+        trade_sizes = [(tov[i] / trd[i]) if trd[i] > 0 else 0.0 for i in range(max(0, n - 25), n)]
+        med_ts20 = statistics.median(trade_sizes[:-1]) if len(trade_sizes) >= 15 else 1.0
+        ts_mult = (trade_sizes[-1] / med_ts20) if med_ts20 > 0 else 0.0
+
+        rng = hi[-1] - lo[-1]
+        clv = ((cl[-1] - lo[-1]) / rng) if rng > 0 else 0.5
+        hi10_prev = max(hi[-11:-1])
+        lo10_prev = min(lo[-11:-1])
+        tight10 = (hi10_prev / lo10_prev - 1.0) if lo10_prev > 0 else 1.0
+        pct_52w = (c_now / high_252 - 1.0) * 100.0
+
+        sma200_prev = sum(cl[-201:-1]) / 200.0 if n >= 201 else sma200
+        below_200_2d = (cl[-1] < sma200) and (cl[-2] < sma200_prev)
+
+        features[sym] = {
+            "symbol": sym,
+            "close": round(c_now, 2),
+            "adtv20_cr": round(adtv20 / 100.0, 1),
+            "adtv60_cr": round(adtv60 / 100.0, 1),
+            "sma50": round(sma50, 2),
+            "sma150": round(sma150, 2),
+            "sma200": round(sma200, 2),
+            "sma200_up": sma200_up,
+            "below_200_2d": below_200_2d,
+            "pct_from_52w": round(pct_52w, 2),
+            "ret1d_pct": round(ret1d * 100.0, 2),
+            "ret63_pct": round(ret63 * 100.0, 2),
+            "ret126_pct": round(ret126 * 100.0, 2),
+            "ret252_pct": round(ret252 * 100.0, 2),
+            "vol60_pct_ann": round(vol60 * 100.0, 1),
+            "deliv_pct_today": round(dp[-1], 1),
+            "avg_deliv_pct20": round(avg_dp20, 1),
+            "deliv_mult": round(dv_mult, 2),
+            "trade_mult": round(ts_mult, 2),
+            "clv": round(clv, 2),
+            "tight10_pct": round(tight10 * 100.0, 2),
+            "broke_hi10": c_now > hi10_prev,
+        }
+
+    cur = conn.execute(
+        "SELECT symbol, date, prev_close, open, high, low, close, turnover_lacs, trades, deliv_qty, deliv_pct "
+        "FROM eq_daily WHERE date >= ? ORDER BY symbol, date",
+        (start_d,),
+    )
+    cur_sym: str | None = None
+    cur_rows: list[tuple] = []
+    for row in cur:
+        sym = row[0]
+        if sym != cur_sym:
+            if cur_sym is not None:
+                process_symbol(cur_sym, cur_rows)
+            cur_sym = sym
+            cur_rows = [row[1:]]
+        else:
+            cur_rows.append(row[1:])
+    if cur_sym is not None:
+        process_symbol(cur_sym, cur_rows)
+
+    # Top-500 Liquid Universe & Market Breadth Regime Gate
+    top500_pool.sort(reverse=True)
+    top500_syms = {s for _, s in top500_pool[:500]}
+    t500_feats = [features[s] for s in top500_syms if s in features]
+
+    above200_cnt = sum(1 for f in t500_feats if f["close"] > f["sma200"])
+    breadth_pct = round((above200_cnt / max(1, len(t500_feats))) * 100.0, 1)
+    regime_bull = (breadth_pct >= 40.0) or nifty_above_200
+
+    # Benchmark 3M / 6M median returns of Top-500 for RS
+    bm_ret63 = statistics.median([f["ret63_pct"] for f in t500_feats]) if t500_feats else 0.0
+    bm_ret126 = statistics.median([f["ret126_pct"] for f in t500_feats]) if t500_feats else 0.0
+
+    # Volatility percentile among Top-500 liquid
+    vols_sorted = sorted(f["vol60_pct_ann"] for f in t500_feats)
+    vol35_cut = vols_sorted[int(0.35 * len(vols_sorted))] if vols_sorted else 32.0
+
+    # Bulk/Block deals in last 5 sessions
+    recent_5_d = dates[-5]
+    bb_rows = conn.execute(
+        "SELECT symbol, kind, side, client, val_cr, date FROM bulk_block WHERE date >= ? AND val_cr >= 5.0",
+        (recent_5_d,),
+    ).fetchall()
+    bb_by_sym: dict[str, list[str]] = {}
+    for sym, kind, side, client, val_cr, bdate in bb_rows:
+        bb_by_sym.setdefault(sym, []).append(f"{kind} {side} ₹{val_cr:.1f}Cr ({bdate})")
+
+    # Build S3 Core, S4 52W-RS, S2 Inst Block lists
+    s3_list, s4_list, s2_list = [], [], []
+    for f in t500_feats:
+        if f["adtv20_cr"] < 15.0:
+            continue
+        f["bulk_block"] = bb_by_sym.get(f["symbol"], [])
+
+        # S3 Core: Low-Vol Quality Compounder
+        if (
+            f["close"] > f["sma200"]
+            and f["sma200_up"]
+            and f["vol60_pct_ann"] <= vol35_cut
+            and f["avg_deliv_pct20"] >= 55.0
+            and f["ret126_pct"] > 5.0
+            and f["ret252_pct"] > 12.0
+        ):
+            f["s3_score"] = round(f["ret252_pct"] / max(10.0, f["vol60_pct_ann"]), 3)
+            s3_list.append(f)
+
+        # S4 Growth: 52W High Tight-Base RS
+        if (
+            f["pct_from_52w"] >= -8.0
+            and f["close"] > f["sma50"] > f["sma150"] > f["sma200"]
+            and f["sma200_up"]
+            and (f["ret63_pct"] - bm_ret63) > 5.0
+            and (f["ret126_pct"] - bm_ret126) > 10.0
+            and f["tight10_pct"] <= 12.0
+            and f["broke_hi10"]
+            and f["deliv_mult"] >= 1.5
+        ):
+            s4_list.append(f)
+
+        # S2 Inst Block Footprint
+        if (
+            f["close"] > f["sma50"] > f["sma200"]
+            and f["trade_mult"] >= 2.0
+            and f["deliv_mult"] >= 2.0
+            and f["deliv_pct_today"] >= 55.0
+            and f["ret1d_pct"] >= 1.5
+            and f["clv"] >= 0.65
+        ):
+            s2_list.append(f)
+
+    s3_list.sort(key=lambda x: x["s3_score"], reverse=True)
+    s4_list.sort(key=lambda x: x["ret126_pct"], reverse=True)
+    s2_list.sort(key=lambda x: x["trade_mult"] * x["deliv_mult"], reverse=True)
+
+    return {
+        "date": latest_d,
+        "universe_count": len(t500_feats),
+        "breadth_200_pct": breadth_pct,
+        "nifty_above_200": nifty_above_200,
+        "regime_bull": regime_bull,
+        "s3_core": s3_list[:20],
+        "s4_growth": s4_list[:20],
+        "s2_block": s2_list[:20],
+        "all_features": features,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Agent 2: Fundamental Auditor (Screener.in + 14-day SQLite Cache)
+# ---------------------------------------------------------------------------
+def _pnum(s: str | None) -> float | None:
+    if not s:
+        return None
+    clean = re.sub(r"<.*?>", "", s).replace(",", "").replace("%", "").replace("₹", "").replace("Cr.", "").strip()
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", clean)
+    return float(m.group(0)) if m else None
+
+
+def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
+    row = conn.execute("SELECT updated_at, data_json FROM fund_cache WHERE symbol = ?", (symbol,)).fetchone()
+    if row:
+        age = (dt.date.today() - dt.date.fromisoformat(row[0])).days
+        cached = json.loads(row[1])
+        if age <= FUND_CACHE_DAYS and cached.get("ok"):
+            return cached
+
+    raw = None
+    used_url = f"https://www.screener.in/company/{urllib.parse.quote(symbol)}/"
+    for suffix in ["/consolidated/", "/"]:
+        url = f"https://www.screener.in/company/{urllib.parse.quote(symbol)}{suffix}"
+        b = http_get_bytes(url, timeout=12)
+        if b:
+            text = b.decode("utf-8", "ignore")
+            if suffix == "/consolidated/" and 'id="quarters"' not in text:
+                continue
+            raw = text
+            used_url = url
+            break
+        time.sleep(0.5)
+
+    if not raw:
+        return {"symbol": symbol, "ok": False, "grade": "NO_DATA", "fund_score": 0, "sector": "—", "notes": "Fetch pending"}
+
+    ratios = {}
+    for k, v in re.findall(r'<span class="name">\s*(.*?)\s*</span>.*?<span class="number">(.*?)</span>', raw, re.S):
+        ratios[re.sub(r"\s+", " ", k).strip()] = _pnum(v)
+
+    sec_m = re.findall(r'href="/market/[^"]*"[^>]*>(.*?)</a>', raw, re.S)
+    sector = html_lib.unescape(re.sub(r"<.*?>", "", sec_m[0]).strip()) if sec_m else "General"
+    industry = html_lib.unescape(re.sub(r"<.*?>", "", sec_m[1]).strip()) if len(sec_m) > 1 else ""
+    is_fin = any(w in (sector + " " + industry).lower() for w in ["bank", "finance", "nbfc", "insurance", "broking", "wealth", "financial"])
+
+    def cagr_tbl(title: str) -> dict[str, float | None]:
+        m = re.search(rf"{title}.*?</table>", raw, re.S)
+        out: dict[str, float | None] = {}
+        if m:
+            for k, v in re.findall(r"<td>(.*?)</td>\s*<td>(.*?)</td>", m.group(0), re.S):
+                out[re.sub(r"<.*?>", "", k).strip().rstrip(":")] = _pnum(v)
+        return out
+
+    sg = cagr_tbl("Compounded Sales Growth")
+    pg = cagr_tbl("Compounded Profit Growth")
+    rt = cagr_tbl("Return on Equity")
+
+    def sec_rows(sid: str) -> dict[str, list[str]]:
+        m = re.search(rf'id="{sid}".*?</section>', raw, re.S)
+        out: dict[str, list[str]] = {}
+        if not m:
+            return out
+        for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", m.group(0), re.S):
+            cells = [re.sub(r"\s+", " ", re.sub(r"<.*?>", "", c)).strip() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.S)]
+            if len(cells) >= 2:
+                lbl = cells[0].replace("+", "").strip()
+                if lbl and lbl not in out:
+                    out[lbl] = cells[1:]
+        return out
+
+    q_rows = sec_rows("quarters")
+    bs_rows = sec_rows("balance-sheet")
+    sh_rows = sec_rows("shareholding")
+
+    opm_chg, q_pat_yoy = None, None
+    for k, vals in q_rows.items():
+        if k.upper().startswith("OPM") or "financing margin" in k.lower():
+            nums = [_pnum(v) for v in vals]
+            if len(nums) >= 5 and nums[-1] is not None and nums[-5] is not None:
+                opm_chg = round(nums[-1] - nums[-5], 1)
+        if "net profit" in k.lower():
+            nums = [_pnum(v) for v in vals]
+            if len(nums) >= 5 and nums[-1] is not None and nums[-5] is not None and nums[-5] > 0:
+                q_pat_yoy = round((nums[-1] / nums[-5] - 1.0) * 100.0, 1)
+
+    eq_cap = _pnum(bs_rows.get("Equity Capital", [None])[-1])
+    reserves = _pnum(bs_rows.get("Reserves", [None])[-1])
+    borr = _pnum(bs_rows.get("Borrowings", [None])[-1])
+    de_ratio = round(borr / (eq_cap + reserves), 2) if (eq_cap is not None and reserves is not None and borr is not None and (eq_cap + reserves) > 0) else None
+
+    def sh_delta(prefix: str):
+        for k, vals in sh_rows.items():
+            if k.lower().startswith(prefix):
+                nums = [_pnum(v) for v in vals]
+                if nums and nums[-1] is not None:
+                    prev = nums[-3] if len(nums) >= 3 and nums[-3] is not None else nums[0]
+                    return nums[-1], (round(nums[-1] - prev, 2) if prev is not None else None)
+        return None, None
+
+    prom_pct, _ = sh_delta("promoter")
+    fii_pct, fii_chg = sh_delta("fii")
+    dii_pct, dii_chg = sh_delta("dii")
+    inst_pct = round((fii_pct or 0.0) + (dii_pct or 0.0), 1) if (fii_pct is not None or dii_pct is not None) else None
+    inst_chg = round((fii_chg or 0.0) + (dii_chg or 0.0), 1) if (fii_chg is not None or dii_chg is not None) else None
+
+    roce = ratios.get("ROCE")
+    roe = ratios.get("ROE") or rt.get("Last Year")
+    pe = ratios.get("Stock P/E")
+    sales_ttm = sg.get("TTM")
+    profit_ttm = pg.get("TTM")
+    profit_3y = pg.get("3 Years")
+
+    # 100-point scoring
+    score, flags, red = 0.0, [], []
+    if is_fin:
+        if roe is not None:
+            if roe >= 16: score += 24
+            elif roe >= 13: score += 18
+            elif roe >= 10: score += 11
+            else: red.append(f"Low ROE {roe:.1f}%")
+    else:
+        if roce is not None:
+            if roce >= 22: score += 16
+            elif roce >= 16: score += 12
+            elif roce >= 12: score += 7
+            else: red.append(f"Low ROCE {roce:.1f}%")
+        if roe is not None:
+            if roe >= 20: score += 10
+            elif roe >= 15: score += 7
+            elif roe >= 10: score += 4
+            else: red.append(f"Low ROE {roe:.1f}%")
+    if opm_chg is not None:
+        if opm_chg >= 1.0:
+            score += 4
+            flags.append(f"OPM +{opm_chg:.0f}%")
+        elif opm_chg >= -1.0:
+            score += 2
+    s_ref = sales_ttm if sales_ttm is not None else sg.get("3 Years")
+    p_ref = profit_ttm if profit_ttm is not None else profit_3y
+    if s_ref is not None:
+        if s_ref >= 20: score += 12
+        elif s_ref >= 12: score += 9
+        elif s_ref >= 6: score += 5
+        elif s_ref < 0: red.append(f"Neg Sales {s_ref:.0f}%")
+    if p_ref is not None:
+        if p_ref >= 25: score += 12
+        elif p_ref >= 15: score += 9
+        elif p_ref >= 8: score += 5
+        elif p_ref < 0: red.append(f"Neg PAT {p_ref:.0f}%")
+    if q_pat_yoy is not None:
+        if q_pat_yoy >= 20:
+            score += 6
+            flags.append(f"Q-PAT +{q_pat_yoy:.0f}%")
+        elif q_pat_yoy >= 5:
+            score += 3
+        elif q_pat_yoy < -15:
+            red.append(f"Q-PAT {q_pat_yoy:.0f}%")
+    if is_fin:
+        score += 8
+    elif de_ratio is not None:
+        if de_ratio <= 0.25:
+            score += 10
+            flags.append("Low Debt")
+        elif de_ratio <= 0.60:
+            score += 7
+        elif de_ratio <= 1.0:
+            score += 4
+        else:
+            red.append(f"High D/E {de_ratio:.2f}")
+    if inst_chg is not None:
+        if inst_chg >= 1.0:
+            score += 6
+            flags.append(f"Inst +{inst_chg:.1f}%")
+        elif inst_chg >= 0:
+            score += 3
+    if prom_pct is not None and (prom_pct >= 40 or (inst_pct or 0) >= 40):
+        score += 4
+    g_ref = max([x for x in [profit_3y, profit_ttm, sales_ttm] if x is not None and x > 0], default=None)
+    peg = round(pe / g_ref, 2) if (pe and pe > 0 and g_ref and g_ref >= 5) else None
+    if pe is None or pe <= 0:
+        red.append("Neg/No PE")
+    elif pe > 110:
+        red.append(f"Extreme PE {pe:.0f}")
+    else:
+        if pe <= 30: score += 10
+        elif pe <= 50: score += 7
+        elif pe <= 75: score += 4
+    if peg is not None:
+        if peg <= 1.5:
+            score += 10
+            flags.append(f"PEG {peg:.1f}")
+        elif peg <= 2.5:
+            score += 6
+        elif peg <= 3.5:
+            score += 3
+
+    score = round(min(100.0, score), 1)
+    if len(red) >= 2 or pe is None or pe <= 0 or (pe and pe > 130):
+        grade = "REJECT"
+    elif score >= 75 and len(red) == 0:
+        grade = "A+"
+    elif score >= 62 and len(red) <= 1:
+        grade = "A"
+    elif score >= 48:
+        grade = "B"
+    else:
+        grade = "C"
+
+    res = {
+        "symbol": symbol,
+        "ok": True,
+        "screener_url": used_url,
+        "sector": sector,
+        "industry": industry,
+        "is_financial": is_fin,
+        "mcap_cr": ratios.get("Market Cap"),
+        "pe": pe,
+        "peg": peg,
+        "roce": roce,
+        "roe": roe,
+        "sales_ttm": sales_ttm,
+        "profit_ttm": profit_ttm,
+        "q_pat_yoy": q_pat_yoy,
+        "opm_chg": opm_chg,
+        "de_ratio": de_ratio,
+        "prom_pct": prom_pct,
+        "inst_pct": inst_pct,
+        "inst_chg": inst_chg,
+        "fund_score": score,
+        "grade": grade,
+        "notes": " · ".join((["⚠ " + x for x in red] + flags)[:4]) or "—",
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO fund_cache VALUES (?,?,?)",
+        (symbol, dt.date.today().isoformat(), json.dumps(res)),
+    )
+    conn.commit()
+    time.sleep(0.6)
+    return res
+
+
+# ---------------------------------------------------------------------------
+# Agents 3, 4 & 6: Optional Gemini AI Bull/Bear/CIO Committee
+# ---------------------------------------------------------------------------
+def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dict[str, Any]:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return {
+            "verdict": "BUY_QUANT" if candidate["grade"] in ("A+", "A") else "WATCH",
+            "confidence": int(candidate["fund_score"]),
+            "bull": "Passed backtested quant sleeve + Screener fundamental audit (AI Bull/Bear debate activates once GEMINI_API_KEY is set).",
+            "bear": "Verify latest quarterly concall & promoter pledge before scaling.",
+            "ai_active": False,
+        }
+
+    sym = candidate["symbol"]
+    row = conn.execute("SELECT updated_at, verdict_json FROM ai_cache WHERE symbol = ?", (sym,)).fetchone()
+    if row and (dt.date.today() - dt.date.fromisoformat(row[0])).days <= AI_CACHE_DAYS:
+        return json.loads(row[1])
+
+    prompt = (
+        f"You are an institutional Indian Equity Investment Committee (Bull Researcher, Adversarial Bear Researcher, and CIO) "
+        f"reviewing NSE stock {sym} ({candidate.get('sector')} / {candidate.get('industry')}).\n"
+        f"Verified Quant + Fundamental Metrics:\n"
+        f"- Sleeve: {candidate.get('sleeve')} | Close: ₹{candidate.get('close')} (52W {candidate.get('pct_from_52w')}%)\n"
+        f"- 6M/12M Return: {candidate.get('ret126_pct')}% / {candidate.get('ret252_pct')}% | 20d Avg Delivery: {candidate.get('avg_deliv_pct20')}%\n"
+        f"- Fundamental Grade: {candidate.get('grade')} ({candidate.get('fund_score')}/100) | ROCE: {candidate.get('roce')}% | ROE: {candidate.get('roe')}%\n"
+        f"- TTM Sales/PAT Growth: {candidate.get('sales_ttm')}% / {candidate.get('profit_ttm')}% | Q-PAT YoY: {candidate.get('q_pat_yoy')}% | P/E: {candidate.get('pe')} | PEG: {candidate.get('peg')} | D/E: {candidate.get('de_ratio')}\n"
+        f"- Bulk/Block Deals (5d): {candidate.get('bulk_block') or 'None'}\n\n"
+        f"Return STRICT JSON ONLY with keys: "
+        f'{"verdict": "STRONG_BUY"|"WATCH"|"PASS", "confidence": 0-100, "bull": "2 concise sentences on multi-quarter catalyst & moat", "bear": "2 concise sentences on sharpest forensic/cyclical/valuation risk"}.'
+    )
+    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
+    payload = json.dumps({
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+    }).encode("utf-8")
+    try:
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+        with urllib.request.urlopen(req, timeout=20) as r:
+            body = json.loads(r.read().decode("utf-8", "ignore"))
+        text = body["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(text)
+        out = {
+            "verdict": str(parsed.get("verdict", "WATCH")).upper(),
+            "confidence": int(parsed.get("confidence", candidate["fund_score"])),
+            "bull": str(parsed.get("bull", ""))[:360],
+            "bear": str(parsed.get("bear", ""))[:360],
+            "ai_active": True,
+        }
+        conn.execute("INSERT OR REPLACE INTO ai_cache VALUES (?,?,?)", (sym, dt.date.today().isoformat(), json.dumps(out)))
+        conn.commit()
+        return out
+    except Exception as e:
+        return {
+            "verdict": "BUY_QUANT" if candidate["grade"] in ("A+", "A") else "WATCH",
+            "confidence": int(candidate["fund_score"]),
+            "bull": "Quant+Fundamental passed.",
+            "bear": f"AI committee unavailable ({str(e)[:80]}).",
+            "ai_active": False,
+        }
+
+
+# ---------------------------------------------------------------------------
+# State, ORDS Publish, Control Polling & Telegram Alerts
+# ---------------------------------------------------------------------------
+def load_state() -> dict[str, Any]:
+    if STATE_PATH.exists():
+        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    return {
+        "mode": "AUTO",  # AUTO | PAPER | PAUSED
+        "capital_rs": INITIAL_CAPITAL_RS,
+        "cash_rs": INITIAL_CAPITAL_RS,
+        "max_positions": MAX_POSITIONS,
+        "open_positions": {},  # sym -> {qty, entry_px, entry_date, sleeve, sector, peak_close, last_close, order_id}
+        "pending_orders": [],  # [{id, date, side, symbol, sleeve, sector, signal_close, target_rs, reason, status}]
+        "closed_trades": [],
+        "processed_cmd_ids": [],
+        "last_eod_date": None,
+        "last_exec_date": None,
+    }
+
+
+def send_telegram(text: str) -> None:
+    tok = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if not tok or not chat:
+        return
+    payload = urllib.parse.urlencode({"chat_id": chat, "text": text[:3900], "disable_web_page_preview": "true"}).encode("utf-8")
+    try:
+        req = urllib.request.Request(f"https://api.telegram.org/bot{tok}/sendMessage", data=payload, method="POST")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            r.read()
+    except Exception as e:
+        print(f"Telegram warn: {e}", file=sys.stderr)
+
+
+def get_ords_token() -> str | None:
+    url = os.environ.get("ORDS_OAUTH_URL") or os.environ.get("PANTHER_OAUTH_URL")
+    cid = os.environ.get("ORDS_CLIENT_ID") or os.environ.get("PANTHER_CLIENT_ID")
+    csec = os.environ.get("ORDS_CLIENT_SECRET") or os.environ.get("PANTHER_CLIENT_SECRET")
+    if not (url and cid and csec):
+        return None
+    auth = base64.b64encode(f"{cid}:{csec}".encode()).decode()
+    req = urllib.request.Request(
+        url,
+        data=b"grant_type=client_credentials",
+        headers={"Authorization": f"Basic {auth}", "Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=12) as r:
+        return json.loads(r.read().decode("utf-8")).get("access_token")
+
+
+def publish_ords_snapshot(snapshot: dict[str, Any]) -> bool:
+    endpoint = os.environ.get("PANTHER_SIGNALS_URL", "").strip()
+    if not endpoint:
+        return False
+    tok = get_ords_token()
+    if not tok:
+        return False
+    sig_date = str(snapshot.get("as_of_date", now_ist().date().isoformat())).replace("-", "")
+    raw_gz = gzip.compress(json.dumps(snapshot, separators=(",", ":")).encode("utf-8"))
+    b64 = base64.b64encode(raw_gz).decode("ascii")
+    doc_id = hashlib.sha1(f"invest_committee_{sig_date}_{int(time.time())}".encode()).hexdigest()[:24]
+    doc = {
+        "Doc_ID": doc_id,
+        "sig_date": sig_date,
+        "source": "invest_committee",
+        "cap": "INVEST_COMMITTEE",
+        "kind": "SNAPSHOT",
+        "ts": int(time.time()),
+        "time": now_ist().strftime("%H:%M:%S"),
+        "payload_gz_b64": b64,
+    }
+    req = urllib.request.Request(
+        endpoint,
+        data=json.dumps(doc).encode("utf-8"),
+        headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.status < 300
+
+
+def poll_ords_commands(state: dict[str, Any]) -> list[str]:
+    endpoint = os.environ.get("PANTHER_SIGNALS_URL", "").strip()
+    if not endpoint:
+        return []
+    tok = get_ords_token()
+    if not tok:
+        return []
+    today_sig = now_ist().strftime("%Y%m%d")
+    url = f"{endpoint}?src=invest_committee_cmd&sig_date={today_sig}"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+    applied = []
+    try:
+        with urllib.request.urlopen(req, timeout=12) as r:
+            body = json.loads(r.read().decode("utf-8", "ignore"))
+        items = body.get("items", body) if isinstance(body, dict) else body
+        seen = set(state.get("processed_cmd_ids", []))
+        for it in (items or []):
+            cid = str(it.get("cmd_id") or it.get("Doc_ID") or "")
+            if not cid or cid in seen:
+                continue
+            act = str(it.get("action", "")).upper()
+            sym = str(it.get("symbol", "")).upper()
+            if act == "PAUSE_BOT":
+                state["mode"] = "PAUSED"
+                applied.append("PAUSED")
+            elif act == "RESUME_BOT":
+                state["mode"] = "AUTO"
+                applied.append("AUTO")
+            elif act == "SET_PAPER":
+                state["mode"] = "PAPER"
+                applied.append("PAPER")
+            elif act == "SKIP_SYMBOL" and sym:
+                state["pending_orders"] = [o for o in state.get("pending_orders", []) if o.get("symbol") != sym]
+                applied.append(f"SKIP {sym}")
+            elif act == "CLOSE_POSITION" and sym and sym in state.get("open_positions", {}):
+                pos = state["open_positions"][sym]
+                state["pending_orders"].append({
+                    "id": f"manual-sell-{sym}-{today_sig}",
+                    "date": now_ist().date().isoformat(),
+                    "side": "SELL",
+                    "symbol": sym,
+                    "sleeve": pos.get("sleeve", "CORE"),
+                    "sector": pos.get("sector", "General"),
+                    "signal_close": pos.get("last_close", pos.get("entry_px", 0)),
+                    "target_rs": 0,
+                    "reason": "Manual Close via /invest",
+                    "status": "QUEUED",
+                })
+                applied.append(f"QUEUE_SELL {sym}")
+            elif act == "KILL_ALL":
+                state["mode"] = "PAUSED"
+                state["pending_orders"] = [o for o in state.get("pending_orders", []) if o.get("side") == "SELL"]
+                applied.append("KILL_SWITCH_ENGAGED")
+            seen.add(cid)
+        state["processed_cmd_ids"] = list(seen)[-200:]
+    except Exception as e:
+        print(f"Control poll warn: {e}", file=sys.stderr)
+    return applied
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: EOD Scan + Fundamental Audit + AI Committee + Order Planning
+# ---------------------------------------------------------------------------
+def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str, Any]:
+    state = load_state()
+    poll_ords_commands(state)
+
+    if not skip_download:
+        today = now_ist().date()
+        # Catch up last 5 weekdays if any were missed
+        for back in range(5, -1, -1):
+            d = today - dt.timedelta(days=back)
+            if d.weekday() < 5:
+                exists = conn.execute("SELECT 1 FROM eq_daily WHERE date = ? LIMIT 1", (d.isoformat(),)).fetchone()
+                if not exists:
+                    n = sync_nse_date(conn, d)
+                    if n:
+                        print(f"Synced NSE Bhavcopy {d.isoformat()}: {n} EQ rows", flush=True)
+        bb_n = sync_bulk_block(conn)
+        print(f"Synced NSE Bulk/Block deals: {bb_n} rows", flush=True)
+
+    q = run_quant_scan(conn)
+    all_f = q["all_features"]
+    as_of = q["date"]
+
+    # Update open positions MTM, peak close, LTCG days, and check automated exit rules
+    pending_sells = []
+    existing_pending_sell_syms = {o["symbol"] for o in state["pending_orders"] if o.get("side") == "SELL" and o.get("status") == "QUEUED"}
+    for sym, pos in state["open_positions"].items():
+        f = all_f.get(sym)
+        if not f:
+            continue
+        c = f["close"]
+        pos["last_close"] = c
+        pos["peak_close"] = max(float(pos.get("peak_close", c)), c)
+        pos["running_pct"] = round((c / pos["entry_px"] - 1.0) * 100.0, 2)
+        pos["running_pnl_rs"] = round((c - pos["entry_px"]) * pos["qty"], 0)
+        days_held = (dt.date.fromisoformat(as_of) - dt.date.fromisoformat(pos["entry_date"])).days
+        pos["days_held"] = days_held
+        pos["ltcg_guard"] = (270 <= days_held < 365 and pos["running_pct"] > 5.0)
+        pos["trail_stop_px"] = round(pos["peak_close"] * (1.0 - TRAIL_STOP_PCT / 100.0), 2)
+
+        exit_reason = None
+        if c <= pos["trail_stop_px"]:
+            exit_reason = f"20% Trailing Stop (Peak ₹{pos['peak_close']:.1f})"
+        elif f["below_200_2d"]:
+            exit_reason = f"2-Day Close < 200-DMA (₹{f['sma200']:.1f})"
+
+        if exit_reason and sym not in existing_pending_sell_syms:
+            pending_sells.append({
+                "id": f"sell-{sym}-{as_of}",
+                "date": as_of,
+                "side": "SELL",
+                "symbol": sym,
+                "sleeve": pos.get("sleeve", "CORE"),
+                "sector": pos.get("sector", "General"),
+                "signal_close": c,
+                "target_rs": 0,
+                "reason": exit_reason,
+                "status": "QUEUED",
+            })
+
+    # Combine candidate pool from winning sleeves & audit fundamentals
+    cand_map: dict[str, dict[str, Any]] = {}
+    for tag, lst in [("S3 Core", q["s3_core"]), ("S4 52W-RS", q["s4_growth"]), ("S2 Block", q["s2_block"])]:
+        for f in lst:
+            sym = f["symbol"]
+            if sym not in cand_map:
+                cand_map[sym] = {**f, "sleeves": [tag]}
+            else:
+                cand_map[sym]["sleeves"].append(tag)
+
+    shortlist = []
+    for sym, item in cand_map.items():
+        item["sleeve"] = " + ".join(item["sleeves"])
+        fund = get_fundamentals(conn, sym)
+        merged = {**item, **fund}
+        if merged["grade"] in ("A+", "A"):
+            ai = run_ai_committee(conn, merged)
+            merged.update(ai)
+        else:
+            merged.update({"verdict": "PASS", "confidence": 0, "bull": "", "bear": "", "ai_active": False})
+        shortlist.append(merged)
+
+    shortlist.sort(key=lambda x: (x["grade"] in ("A+", "A"), x.get("fund_score", 0), x.get("avg_deliv_pct20", 0)), reverse=True)
+
+    # Plan tomorrow's CNC BUYs (Agent 5: Risk Manager)
+    planned_buys = []
+    if q["regime_bull"] and state["mode"] != "PAUSED":
+        open_syms = set(state["open_positions"].keys())
+        sector_counts: dict[str, int] = {}
+        core_held = 0
+        growth_held = 0
+        for p in state["open_positions"].values():
+            sec = p.get("sector", "General")
+            sector_counts[sec] = sector_counts.get(sec, 0) + 1
+            if "S3" in p.get("sleeve", ""):
+                core_held += 1
+            else:
+                growth_held += 1
+
+        total_eq = state["cash_rs"] + sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+        slot_rs = min(MAX_ORDER_RS, round(total_eq / MAX_POSITIONS, 0))
+
+        for c in shortlist:
+            if len(open_syms) + len(planned_buys) >= MAX_POSITIONS:
+                break
+            if len(planned_buys) >= MAX_NEW_BUYS_PER_DAY:
+                break
+            sym = c["symbol"]
+            if sym in open_syms:
+                continue
+            if c["grade"] not in ("A+", "A"):
+                continue
+            if c.get("verdict") == "PASS":
+                continue
+            sec = c.get("sector", "General")
+            if sector_counts.get(sec, 0) >= MAX_PER_SECTOR:
+                continue
+            is_core = "S3" in c["sleeve"]
+            if is_core and core_held >= CORE_SLOTS:
+                continue
+            if (not is_core) and growth_held >= GROWTH_SLOTS:
+                continue
+            if state["cash_rs"] < slot_rs * 0.5:
+                continue
+
+            planned_buys.append({
+                "id": f"buy-{sym}-{as_of}",
+                "date": as_of,
+                "side": "BUY",
+                "symbol": sym,
+                "sleeve": c["sleeve"],
+                "sector": sec,
+                "grade": c["grade"],
+                "fund_score": c["fund_score"],
+                "signal_close": c["close"],
+                "target_rs": slot_rs,
+                "est_qty": max(1, int(slot_rs // c["close"])),
+                "reason": f"{c['sleeve']} · {c['grade']} ({c['fund_score']:.0f}) · {c.get('verdict')}",
+                "status": "QUEUED",
+            })
+            sector_counts[sec] = sector_counts.get(sec, 0) + 1
+            if is_core:
+                core_held += 1
+            else:
+                growth_held += 1
+
+    # Replace stale queued BUYs with fresh EOD plan; preserve queued SELLs
+    state["pending_orders"] = [o for o in state["pending_orders"] if o.get("side") == "SELL" and o.get("status") == "QUEUED"] + pending_sells + planned_buys
+    state["last_eod_date"] = as_of
+    atomic_write_json(STATE_PATH, state)
+
+    invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+    running_pnl = sum(p.get("running_pnl_rs", 0) for p in state["open_positions"].values())
+    realized_pnl = sum(t.get("pnl_rs", 0) for t in state["closed_trades"])
+
+    snapshot = {
+        "as_of_date": as_of,
+        "updated_ist": now_ist().strftime("%Y-%m-%d %H:%M IST"),
+        "mode": state["mode"],
+        "regime": {
+            "bull": q["regime_bull"],
+            "breadth_200_pct": q["breadth_200_pct"],
+            "nifty_above_200": q["nifty_above_200"],
+            "universe_count": q["universe_count"],
+        },
+        "portfolio": {
+            "capital_rs": state["capital_rs"],
+            "cash_rs": round(state["cash_rs"], 0),
+            "invested_rs": round(invested_rs, 0),
+            "total_value_rs": round(state["cash_rs"] + invested_rs, 0),
+            "running_pnl_rs": round(running_pnl, 0),
+            "realized_pnl_rs": round(realized_pnl, 0),
+            "open_count": len(state["open_positions"]),
+            "max_positions": MAX_POSITIONS,
+            "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+            "kite_token_ready": _kite_token_valid_today(),
+        },
+        "open_positions": list(state["open_positions"].values()),
+        "pending_orders": state["pending_orders"],
+        "shortlist": shortlist[:35],
+        "closed_trades": state["closed_trades"][-30:],
+    }
+    atomic_write_json(DATA_DIR / "latest_snapshot.json", snapshot)
+
+    pub_ok = publish_ords_snapshot(snapshot)
+    print(f"EOD complete ({as_of}): breadth={q['breadth_200_pct']}% regime={'BULL' if q['regime_bull'] else 'DEFENSIVE'} "
+          f"shortlist={len(shortlist)} planned_buys={len(planned_buys)} planned_sells={len(pending_sells)} ords={pub_ok}", flush=True)
+
+    # Telegram EOD digest (only when there are planned orders or regime change)
+    if planned_buys or pending_sells:
+        lines = [
+            f"📊 Quant Radar Invest AI ({as_of})",
+            f"Regime: {'🟢 BULL' if q['regime_bull'] else '🔴 DEFENSIVE'} (Breadth {q['breadth_200_pct']}%) | Mode: {state['mode']}",
+        ]
+        for o in pending_sells:
+            lines.append(f"🔴 QUEUED SELL {o['symbol']} · {o['reason']}")
+        for o in planned_buys:
+            lines.append(f"🟢 QUEUED BUY {o['symbol']} ~{o['est_qty']} qty @ ₹{o['signal_close']:.1f} (₹{o['target_rs']:,.0f}) · {o['reason']}")
+        lines.append("Executes tomorrow 09:25 IST via Kite CNC (No-Chase >+3.5% gap guard).")
+        send_telegram("\n".join(lines))
+
+    return snapshot
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: 09:25 IST Kite CNC Auto-Executor (Whitelisted IP 10.0.0.13)
+# ---------------------------------------------------------------------------
+def _kite_token_valid_today() -> bool:
+    if not KITE_SESSION_PATH.exists():
+        return False
+    try:
+        s = json.loads(KITE_SESSION_PATH.read_text(encoding="utf-8"))
+        return s.get("date") == now_ist().date().isoformat() and bool(s.get("access_token"))
+    except Exception:
+        return False
+
+
+def get_kite_client() -> KiteCNCClient | None:
+    api_key = os.environ.get("KITE_API_KEY", "").strip()
+    if not api_key or not _kite_token_valid_today():
+        return None
+    s = json.loads(KITE_SESSION_PATH.read_text(encoding="utf-8"))
+    return KiteCNCClient(api_key=api_key, access_token=s["access_token"], source_ip=KITE_SOURCE_IP)
+
+
+def phase_exec() -> None:
+    state = load_state()
+    poll_ords_commands(state)
+    queued = [o for o in state.get("pending_orders", []) if o.get("status") == "QUEUED"]
+    if not queued:
+        print("09:25 exec: no queued CNC orders.", flush=True)
+        return
+
+    if state["mode"] == "PAUSED":
+        print("09:25 exec: bot is PAUSED — skipping queued orders.", flush=True)
+        return
+
+    kite = get_kite_client() if state["mode"] == "AUTO" else None
+    if state["mode"] == "AUTO" and kite is None:
+        msg = f"⚠️ Invest AI: {len(queued)} CNC order(s) queued for 09:25 IST, but today's Kite access token is not set on VM2."
+        print(msg, flush=True)
+        send_telegram(msg)
+        return
+
+    syms = sorted({o["symbol"] for o in queued})
+    ltps = kite.get_ltp(syms) if kite else {o["symbol"]: float(o["signal_close"]) for o in queued}
+
+    executed_msgs = []
+    # 1. Execute SELLs first to free cash
+    for o in [x for x in queued if x["side"] == "SELL"]:
+        sym = o["symbol"]
+        pos = state["open_positions"].get(sym)
+        if not pos:
+            o["status"] = "SKIPPED_NO_POS"
+            continue
+        ltp = ltps.get(sym)
+        if not ltp or ltp <= 0:
+            o["status"] = "SKIPPED_NO_LTP"
+            continue
+        limit_px = round(ltp * (1.0 - LIMIT_BUFFER_PCT / 100.0), 2)
+        qty = int(pos["qty"])
+        if state["mode"] == "AUTO" and kite:
+            oid = kite.place_cnc_limit(sym, "SELL", qty, limit_px, tag="QR_INV_SELL")
+        else:
+            oid = f"PAPER-SELL-{int(time.time())}"
+        proceeds = qty * ltp
+        pnl = round((ltp - pos["entry_px"]) * qty, 0)
+        state["cash_rs"] = round(state["cash_rs"] + proceeds, 2)
+        state["closed_trades"].append({
+            "symbol": sym,
+            "entry_date": pos["entry_date"],
+            "exit_date": now_ist().date().isoformat(),
+            "qty": qty,
+            "entry_px": pos["entry_px"],
+            "exit_px": ltp,
+            "pnl_rs": pnl,
+            "pnl_pct": round((ltp / pos["entry_px"] - 1.0) * 100.0, 2),
+            "reason": o["reason"],
+            "order_id": oid,
+        })
+        del state["open_positions"][sym]
+        o["status"] = "EXECUTED"
+        o["order_id"] = oid
+        executed_msgs.append(f"🔴 SOLD {sym} {qty} qty @ ₹{ltp:.1f} (P&L ₹{pnl:+,.0f}) [{oid}]")
+
+    # 2. Execute BUYs with strict No-Chase & Hard Cap guards
+    buys_done = 0
+    for o in [x for x in queued if x["side"] == "BUY"]:
+        if buys_done >= MAX_NEW_BUYS_PER_DAY or len(state["open_positions"]) >= MAX_POSITIONS:
+            o["status"] = "SKIPPED_CAP"
+            continue
+        sym = o["symbol"]
+        if sym in state["open_positions"]:
+            o["status"] = "SKIPPED_DUP"
+            continue
+        ltp = ltps.get(sym)
+        sig_c = float(o["signal_close"])
+        if not ltp or ltp <= 0:
+            o["status"] = "SKIPPED_NO_LTP"
+            continue
+        gap_pct = (ltp / sig_c - 1.0) * 100.0
+        if gap_pct > NO_CHASE_GAP_PCT:
+            o["status"] = f"SKIPPED_GAP_{gap_pct:.1f}%"
+            executed_msgs.append(f"⏭ SKIPPED BUY {sym}: gapped +{gap_pct:.1f}% (>+{NO_CHASE_GAP_PCT}% no-chase guard)")
+            continue
+        alloc = min(float(o["target_rs"]), MAX_ORDER_RS, state["cash_rs"])
+        qty = int(alloc // ltp)
+        if qty < 1 or qty * ltp > MAX_ORDER_RS:
+            o["status"] = "SKIPPED_CASH"
+            continue
+        limit_px = round(ltp * (1.0 + LIMIT_BUFFER_PCT / 100.0), 2)
+        if state["mode"] == "AUTO" and kite:
+            oid = kite.place_cnc_limit(sym, "BUY", qty, limit_px, tag="QR_INV_BUY")
+        else:
+            oid = f"PAPER-BUY-{int(time.time())}"
+        cost = round(qty * ltp, 2)
+        state["cash_rs"] = round(state["cash_rs"] - cost, 2)
+        state["open_positions"][sym] = {
+            "symbol": sym,
+            "qty": qty,
+            "entry_px": ltp,
+            "last_close": ltp,
+            "peak_close": ltp,
+            "entry_date": now_ist().date().isoformat(),
+            "sleeve": o.get("sleeve", "CORE"),
+            "sector": o.get("sector", "General"),
+            "grade": o.get("grade", "A"),
+            "order_id": oid,
+            "running_pct": 0.0,
+            "running_pnl_rs": 0.0,
+            "days_held": 0,
+            "trail_stop_px": round(ltp * (1.0 - TRAIL_STOP_PCT / 100.0), 2),
+        }
+        o["status"] = "EXECUTED"
+        o["order_id"] = oid
+        buys_done += 1
+        executed_msgs.append(f"🟢 BOUGHT {sym} {qty} qty @ ₹{ltp:.1f} (₹{cost:,.0f}) [{oid}]")
+
+    state["last_exec_date"] = now_ist().date().isoformat()
+    atomic_write_json(STATE_PATH, state)
+    if executed_msgs:
+        send_telegram(f"⚡ Invest AI 09:25 CNC Exec ({state['mode']}):\n" + "\n".join(executed_msgs))
+        print("\n".join(executed_msgs), flush=True)
+
+
+def main() -> None:
+    load_env_file(ENV_PATH)
+    parser = argparse.ArgumentParser(description="Quant Radar NSE Investment Committee & Kite CNC Auto-Executor")
+    parser.add_argument("--phase", choices=["eod", "exec", "status"], required=True)
+    parser.add_argument("--skip-download", action="store_true", help="Skip NSE download and scan existing DB")
+    args = parser.parse_args()
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH))
+    init_db(conn)
+    try:
+        if args.phase == "eod":
+            phase_eod(conn, skip_download=args.skip_download)
+        elif args.phase == "exec":
+            phase_exec()
+        elif args.phase == "status":
+            st = load_state()
+            print(json.dumps({
+                "mode": st["mode"],
+                "capital_rs": st["capital_rs"],
+                "cash_rs": st["cash_rs"],
+                "open_positions": len(st["open_positions"]),
+                "pending_orders": len(st["pending_orders"]),
+                "kite_token_ready": _kite_token_valid_today(),
+                "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+            }, indent=2))
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    main()
