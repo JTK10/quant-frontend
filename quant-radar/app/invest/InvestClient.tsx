@@ -88,6 +88,7 @@ export type InvestSnapshot = {
     max_positions: number;
     ai_enabled: boolean;
     kite_token_ready: boolean;
+    kite_login_url?: string | null;
   };
   open_positions: InvestPosition[];
   pending_orders: InvestOrder[];
@@ -128,6 +129,8 @@ export default function InvestClient({
   const [busy, setBusy] = useState(false);
   const [ctrlMsg, setCtrlMsg] = useState<string | null>(null);
   const [filter, setFilter] = useState<"ELITE" | "CORE" | "GROWTH" | "ALL">("ELITE");
+  const [showKiteBox, setShowKiteBox] = useState(false);
+  const [kiteTokenInput, setKiteTokenInput] = useState("");
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -143,18 +146,26 @@ export default function InvestClient({
     }
   }, []);
 
-  const sendCtrl = async (action: string, symbol?: string) => {
+  const sendCtrl = async (action: string, symbol?: string, requestToken?: string) => {
     setBusy(true);
     setCtrlMsg(null);
     try {
       const r = await fetch("/api/invest-control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, symbol }),
+        body: JSON.stringify({ action, symbol, request_token: requestToken }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setCtrlMsg(`Command queued: ${action}${symbol ? ` ${symbol}` : ""}`);
+      setCtrlMsg(
+        action === "SET_KITE_REQUEST_TOKEN"
+          ? "Kite token sent to VM2 — exchange & Telegram confirmation will arrive within ~2 min."
+          : `Command queued: ${action}${symbol ? ` ${symbol}` : ""}`,
+      );
+      if (action === "SET_KITE_REQUEST_TOKEN") {
+        setKiteTokenInput("");
+        setShowKiteBox(false);
+      }
     } catch (e) {
       setCtrlMsg(e instanceof Error ? e.message : "Command failed");
     } finally {
@@ -230,6 +241,13 @@ export default function InvestClient({
           )}
           <button
             type="button"
+            onClick={() => setShowKiteBox((v) => !v)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-700 bg-cyan-950/60 px-3 py-1.5 text-xs font-semibold text-cyan-200 hover:bg-cyan-900/60"
+          >
+            Connect Kite Today
+          </button>
+          <button
+            type="button"
             onClick={() => sendCtrl("KILL_ALL")}
             disabled={busy}
             className="inline-flex items-center gap-1.5 rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-900/60"
@@ -243,6 +261,46 @@ export default function InvestClient({
         <div className={`rounded-lg border px-3.5 py-2 text-xs ${err ? "border-rose-800 bg-rose-950/50 text-rose-200" : "border-cyan-800 bg-cyan-950/50 text-cyan-200"}`}>
           {err || ctrlMsg}
         </div>
+      )}
+
+      {showKiteBox && (
+        <section className="rounded-xl border border-cyan-800/70 bg-[#0b1220] p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-cyan-300">Connect Zerodha Kite (Today&apos;s CNC Session)</h2>
+              <p className="text-xs text-slate-400">
+                1. Click Login to sign in on Zerodha Kite · 2. Copy the redirected URL (or <code>request_token</code>) · 3. Paste below before 09:24 IST. VM2 exchanges it via whitelisted IP <code>10.0.0.13</code>.
+              </p>
+            </div>
+            {data?.portfolio.kite_login_url && (
+              <a
+                href={data.portfolio.kite_login_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-cyan-500"
+              >
+                Open Zerodha Kite Login ↗
+              </a>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <input
+              type="text"
+              value={kiteTokenInput}
+              onChange={(e) => setKiteTokenInput(e.target.value)}
+              placeholder="Paste redirected URL (?request_token=...) or raw request_token"
+              className="min-w-[280px] flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-slate-100 placeholder:text-slate-500"
+            />
+            <button
+              type="button"
+              disabled={busy || !kiteTokenInput.trim()}
+              onClick={() => sendCtrl("SET_KITE_REQUEST_TOKEN", undefined, kiteTokenInput.trim())}
+              className="rounded-lg border border-emerald-700 bg-emerald-950/70 px-4 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/70 disabled:opacity-40"
+            >
+              Save Today&apos;s Token
+            </button>
+          </div>
+        </section>
       )}
 
       {!data ? (

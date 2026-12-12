@@ -1034,6 +1034,24 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
                 state["mode"] = "PAUSED"
                 state["pending_orders"] = [o for o in state.get("pending_orders", []) if o.get("side") == "SELL"]
                 applied.append("KILL_SWITCH_ENGAGED")
+            elif act == "SET_KITE_REQUEST_TOKEN":
+                raw_tok = str(it.get("request_token") or "").strip()
+                # Accept either raw request_token or full redirected Kite URL
+                if "request_token=" in raw_tok:
+                    qs = urllib.parse.parse_qs(urllib.parse.urlparse(raw_tok).query)
+                    raw_tok = (qs.get("request_token") or [""])[0].strip()
+                api_key = os.environ.get("KITE_API_KEY", "").strip()
+                api_sec = os.environ.get("KITE_API_SECRET", "").strip()
+                if raw_tok and api_key and api_sec:
+                    try:
+                        acc = KiteCNCClient.exchange_request_token(api_key, api_sec, raw_tok, source_ip=KITE_SOURCE_IP)
+                        atomic_write_json(KITE_SESSION_PATH, {"date": now_ist().date().isoformat(), "access_token": acc, "set_ist": now_ist().strftime("%H:%M:%S")})
+                        os.chmod(KITE_SESSION_PATH, 0o600)
+                        applied.append("KITE_TOKEN_SAVED")
+                        send_telegram("✅ Invest AI: Today's Kite CNC access token verified & saved via 10.0.0.13.")
+                    except Exception as ex:
+                        applied.append(f"KITE_TOKEN_ERR:{str(ex)[:60]}")
+                        send_telegram(f"⚠️ Invest AI: Kite token exchange failed: {str(ex)[:120]}")
             seen.add(cid)
         state["processed_cmd_ids"] = list(seen)[-200:]
     except Exception as e:
@@ -1219,6 +1237,7 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             "max_positions": MAX_POSITIONS,
             "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
             "kite_token_ready": _kite_token_valid_today(),
+            "kite_login_url": f"https://kite.zerodha.com/connect/login?v=3&api_key={os.environ.get('KITE_API_KEY', '').strip()}" if os.environ.get("KITE_API_KEY", "").strip() else None,
         },
         "open_positions": list(state["open_positions"].values()),
         "pending_orders": state["pending_orders"],
@@ -1391,7 +1410,7 @@ def phase_exec() -> None:
 def main() -> None:
     load_env_file(ENV_PATH)
     parser = argparse.ArgumentParser(description="Quant Radar NSE Investment Committee & Kite CNC Auto-Executor")
-    parser.add_argument("--phase", choices=["eod", "exec", "status"], required=True)
+    parser.add_argument("--phase", choices=["eod", "exec", "token", "status"], required=True)
     parser.add_argument("--skip-download", action="store_true", help="Skip NSE download and scan existing DB")
     args = parser.parse_args()
 
@@ -1403,6 +1422,12 @@ def main() -> None:
             phase_eod(conn, skip_download=args.skip_download)
         elif args.phase == "exec":
             phase_exec()
+        elif args.phase == "token":
+            st = load_state()
+            applied = poll_ords_commands(st)
+            if applied:
+                atomic_write_json(STATE_PATH, st)
+                print("Applied commands:", applied, flush=True)
         elif args.phase == "status":
             st = load_state()
             print(json.dumps({

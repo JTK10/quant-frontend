@@ -13,6 +13,7 @@ const ALLOWED_ACTIONS = new Set([
   "SKIP_SYMBOL",
   "CLOSE_POSITION",
   "KILL_ALL",
+  "SET_KITE_REQUEST_TOKEN",
 ]);
 
 export async function POST(req: NextRequest) {
@@ -26,8 +27,12 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Invalid Invest AI action" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
     const symbol = body?.symbol ? String(body.symbol).toUpperCase().replace(/[^A-Z0-9&-]/g, "") : "";
+    const requestToken = body?.request_token ? String(body.request_token).trim().slice(0, 512) : "";
     if ((action === "CLOSE_POSITION" || action === "SKIP_SYMBOL") && !symbol) {
       return NextResponse.json({ error: `${action} requires symbol` }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+    if (action === "SET_KITE_REQUEST_TOKEN" && !requestToken) {
+      return NextResponse.json({ error: "Paste Kite redirect URL or request_token" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
 
     const signalsUrl = process.env.PANTHER_SIGNALS_URL;
@@ -54,6 +59,7 @@ export async function POST(req: NextRequest) {
       cmd_id: cmdId,
       action,
       symbol: symbol || undefined,
+      request_token: requestToken || undefined,
       ts: Math.round(Date.now() / 1000),
       time: hmSec,
     };
