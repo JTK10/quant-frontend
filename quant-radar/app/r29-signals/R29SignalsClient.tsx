@@ -95,6 +95,7 @@ export type R29SectorItem = {
 };
 
 export type R29Payload = {
+  unavailable?: boolean;
   date: string;
   ts: number;
   regime: { bar_hm?: string; cut?: string; n_rvol?: number; mkt_med?: number; live_p97?: number } | null;
@@ -170,8 +171,10 @@ export default function R29SignalsClient({
         }
         try {
           const res = await fetch(`/api/rvol-surge?date=${encodeURIComponent(dateStr)}`, { cache: "no-store" });
-          if (res.ok && active) {
+          if (!res.ok) throw new Error("R29 refresh failed");
+          if (active) {
             const j = await res.json();
+            if (!active) return;
             setData({
               date: String(j?.date || dateStr),
               ts: Number(j?.ts || 0),
@@ -184,7 +187,7 @@ export default function R29SignalsClient({
             });
           }
         } catch {
-          // Retain last known snapshot on transient poll errors
+          if (active) setData(previous => ({ ...previous, unavailable: true }));
         }
         schedule();
       }, delayMs);
@@ -279,6 +282,7 @@ export default function R29SignalsClient({
           <DatePicker />
         </div>
       </header>
+      {data.unavailable && <p role="alert">{data.ts ? "Refresh failed. Showing the last received R29 snapshot." : "R29 snapshot unavailable for this date."}</p>}
 
       <section className={styles.kpis} aria-label="R29 live metrics">
         <div className={styles.kpi}>

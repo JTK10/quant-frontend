@@ -24,6 +24,7 @@ async function getInitialR29(dateStr: string): Promise<R29Payload> {
     };
   } catch {
     return {
+      unavailable: true,
       date: dateStr,
       ts: 0,
       regime: null,

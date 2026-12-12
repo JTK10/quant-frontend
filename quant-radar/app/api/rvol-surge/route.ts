@@ -68,14 +68,31 @@ async function fetchLatestSrc(signalsUrl: string, token: string, sigDate: string
     signal: AbortSignal.timeout(8000),
   });
   if (r.status === 401) tokCache = { token: null, exp: 0 };
-  if (!r.ok) return null;
-  const text = await r.text();
-  if (text.length > 512 * 1024) return null;
-  const parsed = JSON.parse(text);
+  if (!r.ok || !r.body) throw new Error("R29 snapshot fetch failed");
+  // ORDS returns the whole session. Bound the upstream bytes while streaming;
+  // only the newest snapshot is included in the dashboard response.
+  const reader = r.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 8 * 1024 * 1024) {
+        await reader.cancel();
+        throw new Error("R29 session exceeds upstream byte budget");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
   const items = Array.isArray(parsed?.items) ? parsed.items : [];
   let best: any = null;
   for (const it of items) {
-    let doc = it;
+    let doc = it?.doc ?? it;
     if (typeof it?.doc === "string") {
       try {
         doc = JSON.parse(it.doc);
@@ -110,7 +127,7 @@ export async function GET(request: NextRequest) {
       const signalsUrl = process.env.PANTHER_SIGNALS_URL;
       const token = await getToken();
       if (!signalsUrl || !token) {
-        return JSON.stringify({ date, confirmed: [], forming: [], regime: null, forming_meta: null });
+        throw new Error("R29 upstream unavailable");
       }
       const sigDate = date.replace(/-/g, "");
       const [confDoc, liveDoc] = await Promise.all([
@@ -146,8 +163,8 @@ export async function GET(request: NextRequest) {
     });
   } catch {
     return NextResponse.json(
-      { date, confirmed: [], forming: [], regime: null, forming_meta: null },
-      { headers: { "Cache-Control": "no-store" } },
+      { date, error: "Unable to load R29 snapshots" },
+      { status: 502, headers: { "Cache-Control": "no-store" } },
     );
   }
 }
