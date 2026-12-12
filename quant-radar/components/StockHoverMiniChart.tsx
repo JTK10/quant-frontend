@@ -128,7 +128,7 @@ function extractSymbolFromElement(target: EventTarget | null): { symbol: string;
       return null;
     }
   }
-  if (href.includes("tradingcharts.co/terminal") || href.includes("tradingview.com/chart")) {
+  if (href.includes("tradingcharts.co/terminal")) {
     try {
       const u = new URL(href, window.location.origin);
       const fromParam = cleanTickerParam(u.searchParams.get("symbol"));

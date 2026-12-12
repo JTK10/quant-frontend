@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Pause, Play, RefreshCw, ShieldCheck, TrendingUp, XCircle } from "lucide-react";
 import { readSwrCache, subscribeSwrBroadcast, writeSwrCache } from "@/utils/clientSwrCache";
+import { buildTradingChartsUrl } from "@/utils/tradingCharts";
 import styles from "./h29-swing.module.css";
 
 export type OpenPos = {
@@ -355,9 +356,8 @@ export default function H29SwingClient({ initialData }: { initialData: H29SwingP
         <div className={styles.regimeStrip}>
           <div className={styles.checks}>
             <span
-              className={`${styles.pill} ${
-                rg.tone === "bull" ? styles.pillBull : rg.tone === "warn" ? styles.pillWarn : styles.pillBear
-              }`}
+              className={`${styles.pill} ${rg.tone === "bull" ? styles.pillBull : rg.tone === "warn" ? styles.pillWarn : styles.pillBear
+                }`}
             >
               {rg.label || "REGIME"}
             </span>
@@ -495,7 +495,7 @@ export default function H29SwingClient({ initialData }: { initialData: H29SwingP
                     <td className="left">
                       <a
                         className={styles.symLink}
-                        href={`https://www.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(pos.symbol)}`}
+                        href={buildTradingChartsUrl(pos.symbol, pos.name)}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -582,7 +582,7 @@ export default function H29SwingClient({ initialData }: { initialData: H29SwingP
                     <td className="left">
                       <a
                         className={styles.symLink}
-                        href={`https://www.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(tr.symbol)}`}
+                        href={buildTradingChartsUrl(tr.symbol, tr.name)}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -683,7 +683,7 @@ export default function H29SwingClient({ initialData }: { initialData: H29SwingP
                       <td className="left">
                         <a
                           className={styles.symLink}
-                          href={`https://www.tradingview.com/chart/?symbol=NSE:${encodeURIComponent(r.symbol)}`}
+                          href={buildTradingChartsUrl(r.symbol, r.name)}
                           target="_blank"
                           rel="noopener noreferrer"
                         >
