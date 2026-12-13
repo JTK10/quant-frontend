@@ -116,6 +116,11 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
     const confirmed = Array.isArray(confDoc?.confirmed) ? confDoc.confirmed : [];
     const on_deck = Array.isArray(confDoc?.on_deck) ? confDoc.on_deck : [];
     const sectors = Array.isArray(confDoc?.sectors) ? confDoc.sectors : [];
+    const rawSqz = confDoc?.squeeze;
+    const squeeze = {
+      armed: Array.isArray(rawSqz?.armed) ? rawSqz.armed : [],
+      confirmed: Array.isArray(rawSqz?.confirmed) ? rawSqz.confirmed : [],
+    };
     const liveTs = Number(liveDoc?.ts || 0);
     const confTs = Number(confDoc?.ts || 0);
     const nowSec = Date.now() / 1000;
@@ -132,6 +137,7 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
       forming_meta,
       on_deck,
       sectors,
+      squeeze,
     });
   });
 

@@ -28,8 +28,18 @@ type SideFilters = {
   pdBroken: boolean;
   noOb: boolean;
   surgeOnly: boolean;
+  squeezeOnly: boolean;
   sort: SortKey;
   descending: boolean;
+};
+
+type SqueezeItem = {
+  sym: string;
+  status: "ARMED" | "CONFIRMED";
+  arm_hm: string;
+  trig_hm?: string;
+  entry?: number;
+  ret_pct?: number;
 };
 
 type RvolSurgeItem = {
@@ -69,6 +79,7 @@ type RvolSurgePayload = {
   confirmed: RvolSurgeItem[];
   forming: RvolSurgeItem[];
   forming_meta?: { bar_hm?: string; at?: string; elapsed?: number; secs_left?: number; live_p97?: number } | null;
+  squeeze?: { armed: SqueezeItem[]; confirmed: SqueezeItem[] } | null;
 };
 
 const defaultFilters: SideFilters = {
@@ -79,6 +90,7 @@ const defaultFilters: SideFilters = {
   pdBroken: false,
   noOb: false,
   surgeOnly: false,
+  squeezeOnly: false,
   sort: "rfac",
   descending: true,
 };
@@ -157,6 +169,7 @@ export default function IntradayBoostClient({
             confirmed: Array.isArray(j.confirmed) ? j.confirmed : [],
             forming: Array.isArray(j.forming) ? j.forming : [],
             forming_meta: j.forming_meta || null,
+            squeeze: j.squeeze || null,
           });
         }
       } catch {
@@ -339,6 +352,49 @@ export default function IntradayBoostClient({
     });
   };
 
+  const toggleBothSqueeze = () => {
+    setFilters((cur) => {
+      const next = !cur.bull.squeezeOnly;
+      return {
+        bull: { ...cur.bull, squeezeOnly: next },
+        bear: { ...cur.bear, squeezeOnly: false },
+      };
+    });
+  };
+
+  const squeezeBySym = useMemo(() => {
+    const m = new Map<string, SqueezeItem>();
+    const sqz = surgeData?.squeeze;
+    if (!sqz) return m;
+    for (const a of sqz.armed || []) {
+      if (!a?.sym) continue;
+      if (!isLatest && currentCut && a.arm_hm > currentCut) continue;
+      m.set(a.sym.toUpperCase(), { ...a, status: "ARMED" });
+    }
+    for (const c of sqz.confirmed || []) {
+      if (!c?.sym) continue;
+      const thm = c.trig_hm || c.arm_hm;
+      if (!isLatest && currentCut && thm > currentCut) {
+        if (aVisible(c.arm_hm, currentCut)) {
+          m.set(c.sym.toUpperCase(), { ...c, status: "ARMED" });
+        }
+        continue;
+      }
+      m.set(c.sym.toUpperCase(), { ...c, status: "CONFIRMED" });
+    }
+    return m;
+  }, [surgeData, isLatest, currentCut]);
+
+  function aVisible(armHm: string | undefined, cut: string) {
+    return Boolean(armHm && armHm <= cut);
+  }
+
+  const squeezeConfirmedCount = useMemo(() => {
+    let n = 0;
+    for (const v of squeezeBySym.values()) if (v.status === "CONFIRMED") n++;
+    return n;
+  }, [squeezeBySym]);
+
   const visibleConfirmedSurges = useMemo(() => {
     const list = surgeData?.confirmed || [];
     if (isLatest || !currentCut) return list;
@@ -387,13 +443,16 @@ export default function IntradayBoostClient({
     const sectorSet = selectedSector ? new Set(SECTOR_MEMBERS[selectedSector] || []) : null;
     // When Clear-Sky (3D+ or 5D), No-OB, or Pullback filter is active, evaluate across ALL active stocks so
     // gap-ups or triggered pullbacks aren't hidden by a tiny dip below 09:20 open.
-    const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 || f.surgeOnly ? board.all : source;
+    const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 || f.surgeOnly || f.squeezeOnly ? board.all : source;
     const expectedDir = side === "bull" ? "BULL" : "BEAR";
     return pool
       .filter((r) => {
         if (q && !r.symbol.includes(q)) return false;
         if (sectorSet && !sectorSet.has(r.symbol)) return false;
         if (f.hideStale && r.stale) return false;
+        if (f.squeezeOnly) {
+          if (side !== "bull" || !squeezeBySym.has(r.symbol)) return false;
+        }
         if (f.surgeOnly) {
           const sg = surgeBySym.get(r.symbol);
           const hasSg = Boolean(sg || r.surgeTime);
@@ -612,6 +671,22 @@ export default function IntradayBoostClient({
                       <td>
                         <div className="stock-actions">
                           <span className="stock-name" data-mini-chart={r.symbol}>{r.symbol}</span>
+                          {(() => {
+                            const sqz = isBull ? squeezeBySym.get(r.symbol) : undefined;
+                            if (!sqz) return null;
+                            const isConf = sqz.status === "CONFIRMED";
+                            const tip = isConf
+                              ? `Squeeze Breakout Confirmed @ ${sqz.trig_hm || sqz.arm_hm} (Armed @ ${sqz.arm_hm})`
+                              : `Squeeze Armed @ ${sqz.arm_hm} · Watching for breakout`;
+                            return (
+                              <span
+                                className={`sqz-inline-pill ${isConf ? "confirmed" : "armed"}`}
+                                title={tip}
+                              >
+                                {isConf ? `🔥 SQZ ${sqz.trig_hm || sqz.arm_hm}` : "🎯 SQZ"}
+                              </span>
+                            );
+                          })()}
                           {(() => {
                             const sg = surgeBySym.get(r.symbol);
                             const st = sg?.bar_hm || r.surgeTime;
@@ -882,6 +957,14 @@ export default function IntradayBoostClient({
                 title="Shows stocks that triggered a Dynamic P>=97 RVOL Surge (09:30–12:30)"
               >
                 ⚡ RVOL Surge ({visibleConfirmedSurges.length})
+              </button>
+              <button
+                type="button"
+                className={`ib-cs-btn sqz-btn ${filters.bull.squeezeOnly ? "on" : ""}`}
+                onClick={toggleBothSqueeze}
+                title="Shows Squeeze Runner stocks (Armed or Breakout Confirmed)"
+              >
+                🔥 Squeeze ({squeezeConfirmedCount}/{squeezeBySym.size})
               </button>
               <span className="ib-cs-hint">
                 3D+: {clearCounts.b3}B / {clearCounts.s3}S · 5D: {clearCounts.b5}B / {clearCounts.s5}S · 0-OB: {clearCounts.bOb}B / {clearCounts.sOb}S
