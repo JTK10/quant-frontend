@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { Pause, Play, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
+import { useRouter } from "next/navigation";
+import { Lock, Pause, Play, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { buildTradingChartsUrl } from "@/utils/tradingCharts";
 
 export type InvestPosition = {
@@ -200,6 +201,7 @@ export default function InvestClient({
   initialData: InvestSnapshot | null;
   initialError: string | null;
 }) {
+  const router = useRouter();
   const [data, setData] = useState<InvestSnapshot | null>(initialData);
   const [err, setErr] = useState<string | null>(initialError);
   const [busy, setBusy] = useState(false);
@@ -256,6 +258,16 @@ export default function InvestClient({
       }
     } catch (e) {
       setCtrlMsg(e instanceof Error ? e.message : "Command failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const lockVault = async () => {
+    setBusy(true);
+    try {
+      await fetch("/api/invest-auth", { method: "DELETE" });
+      router.refresh();
     } finally {
       setBusy(false);
     }
@@ -341,6 +353,14 @@ export default function InvestClient({
             className="inline-flex items-center gap-1.5 rounded-lg border border-rose-800 bg-rose-950/60 px-3 py-1.5 text-xs font-semibold text-rose-300 hover:bg-rose-900/60"
           >
             <ShieldAlert className="h-3.5 w-3.5" /> Kill Buys
+          </button>
+          <button
+            type="button"
+            onClick={lockVault}
+            disabled={busy}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-amber-600 hover:text-amber-300 disabled:opacity-50"
+          >
+            <Lock className="h-3.5 w-3.5" /> Lock
           </button>
         </div>
       </header>

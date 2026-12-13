@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { requireApiSession } from "@/utils/auth";
+import { requireInvestVaultSession } from "@/utils/investVault";
 import { getInvestSnapshotCached } from "@/utils/investFeed";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: NextRequest) {
-  const denied = await requireApiSession(req);
+  const denied = await requireInvestVaultSession(req);
   if (denied) return denied;
 
   const forceFresh = req.nextUrl.searchParams.get("fresh") === "1";

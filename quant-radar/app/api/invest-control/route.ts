@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
-import { requireApiSession } from "@/utils/auth";
+import { requireInvestVaultSession } from "@/utils/investVault";
 import { getTodayIstDate } from "@/utils/backend";
 import { getSharedOrdsToken, invalidateSharedOrdsToken } from "@/utils/aurumFeed";
 
@@ -22,7 +22,7 @@ const ALLOWED_ACTIONS = new Set([
 ]);
 
 export async function POST(req: NextRequest) {
-  const denied = await requireApiSession(req);
+  const denied = await requireInvestVaultSession(req);
   if (denied) return denied;
 
   try {
