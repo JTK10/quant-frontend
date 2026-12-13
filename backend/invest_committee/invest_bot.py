@@ -1125,7 +1125,19 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
             body = json.loads(r.read().decode("utf-8", "ignore"))
         items = body.get("items", body) if isinstance(body, dict) else body
         seen = set(state.get("processed_cmd_ids", []))
-        for it in (items or []):
+        for raw_it in (items or []):
+            it = raw_it
+            if isinstance(raw_it, dict) and "doc" in raw_it:
+                d = raw_it["doc"]
+                if isinstance(d, str):
+                    try:
+                        it = json.loads(d)
+                    except Exception:
+                        continue
+                elif isinstance(d, dict):
+                    it = d
+            if not isinstance(it, dict):
+                continue
             cid = str(it.get("cmd_id") or it.get("Doc_ID") or "")
             if not cid or cid in seen:
                 continue

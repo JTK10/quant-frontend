@@ -94,7 +94,20 @@ export async function fetchLatestInvestSnapshot(): Promise<Record<string, unknow
 
     let latest: Record<string, unknown> | null = null;
     let bestTs = -1;
-    for (const row of items) {
+    for (const rawRow of items) {
+      let row: Record<string, unknown> = rawRow;
+      if (rawRow && typeof rawRow === "object" && "doc" in rawRow) {
+        const d = rawRow.doc;
+        if (typeof d === "string") {
+          try {
+            row = JSON.parse(d) as Record<string, unknown>;
+          } catch {
+            continue;
+          }
+        } else if (d && typeof d === "object") {
+          row = d as Record<string, unknown>;
+        }
+      }
       const ts = Number(row?.ts ?? 0);
       if (row?.payload_gz_b64 && ts >= bestTs) {
         bestTs = ts;
