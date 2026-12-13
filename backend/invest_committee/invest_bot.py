@@ -52,12 +52,18 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
+
 IST = dt.timezone(dt.timedelta(hours=5, minutes=30))
 HOME = Path.home()
 BASE_DIR = Path(os.environ.get("INVEST_HOME", str(HOME / "invest-committee")))
 DATA_DIR = BASE_DIR / "data"
 DB_PATH = DATA_DIR / "invest_nse.db"
 STATE_PATH = DATA_DIR / "portfolio_state.json"
+LOCK_PATH = DATA_DIR / "state.lock"
 KITE_SESSION_PATH = DATA_DIR / "kite_session.json"
 ENV_PATH = BASE_DIR / "private.env"
 
@@ -123,6 +129,31 @@ MF_BASKET = [
 LIQUID_ETF = os.environ.get("INVEST_LIQUID_ETF", "LIQUIDCASE")
 GOLD_ETF = os.environ.get("INVEST_GOLD_ETF", "GOLDBEES")
 CASH_BUFFER_RS = float(os.environ.get("INVEST_CASH_BUFFER_RS", "5000"))
+INTRADAY_RESERVE_DEFAULT_RS = float(os.environ.get("INVEST_INTRADAY_RESERVE_RS", "0"))
+
+
+class StateLock:
+    """Process-level exclusive file lock preventing concurrent timer state races (e.g., 09:20 token vs treasury_pre)."""
+
+    def __init__(self, path: Path = LOCK_PATH):
+        self.path = path
+        self._fp: Any = None
+
+    def __enter__(self) -> "StateLock":
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fp = open(self.path, "a+", encoding="utf-8")
+        if fcntl is not None:
+            fcntl.flock(self._fp.fileno(), fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+        if self._fp is not None:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(self._fp.fileno(), fcntl.LOCK_UN)
+            finally:
+                self._fp.close()
+                self._fp = None
 
 ETF_SUBSTRS = ("BEES", "ETF", "LIQUID", "GOLD", "SILVER", "GILT", "BHARAT22", "CPSE", "NIFTY", "SENSEX", "MID150", "SML250")
 WEB_HDR = {
@@ -305,6 +336,12 @@ class KiteCNCClient:
     def get_mf_holdings(self) -> list[dict[str, Any]]:
         try:
             return self._req("GET", "/mf/holdings").get("data", []) or []
+        except Exception:
+            return []
+
+    def get_mf_orders(self) -> list[dict[str, Any]]:
+        try:
+            return self._req("GET", "/mf/orders").get("data", []) or []
         except Exception:
             return []
 
@@ -1188,6 +1225,9 @@ def load_state() -> dict[str, Any]:
     if STATE_PATH.exists():
         st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         st.setdefault("treasury_enabled", True)
+        st.setdefault("intraday_reserve_rs", INTRADAY_RESERVE_DEFAULT_RS)
+        st.setdefault("reserved_cash_rs", 0.0)
+        st.setdefault("submitted_orders", [])
         tr = st.setdefault("treasury", {
             "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
             "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
@@ -1200,10 +1240,13 @@ def load_state() -> dict[str, Any]:
     return {
         "mode": "AUTO",  # AUTO | PAPER | PAUSED
         "treasury_enabled": True,
+        "intraday_reserve_rs": INTRADAY_RESERVE_DEFAULT_RS,
         "capital_rs": INITIAL_CAPITAL_RS,
         "cash_rs": INITIAL_CAPITAL_RS,
+        "reserved_cash_rs": 0.0,
         "max_positions": MAX_POSITIONS,
         "open_positions": {},  # sym -> {qty, entry_px, entry_date, sleeve, sector, peak_close, last_close, order_id}
+        "submitted_orders": [],  # in-flight Kite CNC LIMIT orders awaiting fill/sync verification
         "treasury": {
             "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
             "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
@@ -1215,6 +1258,7 @@ def load_state() -> dict[str, Any]:
         "processed_cmd_ids": [],
         "last_eod_date": None,
         "last_exec_date": None,
+        "last_sync_ist": None,
     }
 
 
@@ -1368,6 +1412,12 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
                     state["treasury"]["mf"]["budget_rs"] = round(new_mf, 2)
                     applied.append(f"MF_BUDGET_₹{new_mf:,.0f}")
                     send_telegram(f"🏦 Agent 7 (Dynamic MF Manager): Dedicated Direct MF budget updated to ₹{new_mf:,.0f} (deployed ₹{state['treasury']['mf'].get('invested_rs', 0):,.0f}).")
+            elif act == "SET_INTRADAY_RESERVE":
+                new_res = float(it.get("amount_rs") if it.get("amount_rs") is not None else -1)
+                if 0 <= new_res <= 50000000:
+                    state["intraday_reserve_rs"] = round(new_res, 2)
+                    applied.append(f"INTRADAY_RESERVE_₹{new_res:,.0f}")
+                    send_telegram(f"🛡️ Agent 7 (Margin Ring-Fence): Intraday F&O margin reserve floor set to ₹{new_res:,.0f} (Invest AI will never spend Kite cash below this floor).")
             elif act == "TOGGLE_MF_AUTO":
                 mf_node = state["treasury"]["mf"]
                 mf_node["auto_enabled"] = not bool(mf_node.get("auto_enabled", True))
@@ -1506,7 +1556,7 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
         liq_val = tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0)
         gold_val = tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0)
         eq_invested = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
-        deployable_eq_pool = max(0.0, state["cash_rs"] + liq_val + gold_val + eq_invested)
+        deployable_eq_pool = max(0.0, state["cash_rs"] + float(state.get("reserved_cash_rs", 0.0)) + liq_val + gold_val + eq_invested)
         slot_rs = min(MAX_ORDER_RS, round(deployable_eq_pool / MAX_POSITIONS, 0))
 
         for c in shortlist:
@@ -1579,15 +1629,7 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
     state["last_eod_date"] = as_of
     atomic_write_json(STATE_PATH, state)
 
-    invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
-    tr = state["treasury"]
-    liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
-    gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
-    mf_val_rs = round(float(tr["mf"].get("invested_rs", 0.0)), 0)
-    mf_budget_rs = round(float(tr["mf"].get("budget_rs", MF_BUDGET_DEFAULT_RS)), 0)
-    running_pnl = sum(p.get("running_pnl_rs", 0) for p in state["open_positions"].values())
-    realized_pnl = sum(t.get("pnl_rs", 0) for t in state["closed_trades"])
-
+    kite_opt = get_kite_client()
     snapshot = {
         "as_of_date": as_of,
         "updated_ist": now_ist().strftime("%Y-%m-%d %H:%M IST"),
@@ -1598,28 +1640,10 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             "nifty_above_200": q["nifty_above_200"],
             "universe_count": q["universe_count"],
         },
-        "portfolio": {
-            "capital_rs": state["capital_rs"],
-            "cash_rs": round(state["cash_rs"], 0),
-            "invested_rs": round(invested_rs, 0),
-            "liquid_etf_rs": liq_val_rs,
-            "gold_etf_rs": gold_val_rs,
-            "mf_invested_rs": mf_val_rs,
-            "mf_budget_rs": mf_budget_rs,
-            "mf_target_rs": mf_budget_rs,
-            "mf_auto_enabled": bool(tr["mf"].get("auto_enabled", True)),
-            "total_value_rs": round(state["cash_rs"] + invested_rs + liq_val_rs + gold_val_rs + mf_val_rs, 0),
-            "running_pnl_rs": round(running_pnl, 0),
-            "realized_pnl_rs": round(realized_pnl, 0),
-            "open_count": len(state["open_positions"]),
-            "max_positions": MAX_POSITIONS,
-            "treasury_enabled": bool(state.get("treasury_enabled", True)),
-            "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
-            "kite_token_ready": _kite_token_valid_today(),
-            "kite_login_url": f"https://kite.zerodha.com/connect/login?v=3&api_key={os.environ.get('KITE_API_KEY', '').strip()}" if os.environ.get("KITE_API_KEY", "").strip() else None,
-        },
-        "treasury": tr,
+        "portfolio": _compute_portfolio_summary(state, kite=kite_opt),
+        "treasury": state["treasury"],
         "open_positions": list(state["open_positions"].values()),
+        "submitted_orders": state.get("submitted_orders", []),
         "pending_orders": state["pending_orders"],
         "shortlist": shortlist[:35],
         "closed_trades": state["closed_trades"][-30:],
@@ -1667,18 +1691,306 @@ def get_kite_client() -> KiteCNCClient | None:
     return KiteCNCClient(api_key=api_key, access_token=s["access_token"], source_ip=KITE_SOURCE_IP)
 
 
+def _margin_allows(live_bal: float | None, cost_rs: float, reserve_rs: float) -> bool:
+    """True when Kite live balance covers cost_rs AND keeps at least reserve_rs untouched for intraday F&O."""
+    if live_bal is None:
+        return True
+    return (live_bal - cost_rs) >= max(0.0, reserve_rs)
+
+
+def _compute_portfolio_summary(state: dict[str, Any], kite: KiteCNCClient | None = None) -> dict[str, Any]:
+    tr = state["treasury"]
+    mf = tr["mf"]
+    invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+    reserved_rs = round(float(state.get("reserved_cash_rs", 0.0)), 0)
+    liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
+    gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
+    mf_inv_rs = round(float(mf.get("invested_rs", 0.0)), 0)
+    mf_cur_rs = 0.0
+    for f in mf.get("funds", []):
+        u = float(f.get("units") or 0.0)
+        nav = float(f.get("last_nav") or 0.0)
+        mf_cur_rs += (u * nav) if (u > 0 and nav > 0) else float(f.get("invested_rs") or 0.0)
+    mf_cur_rs = round(mf_cur_rs, 0)
+    mf_pnl_rs = round(mf_cur_rs - mf_inv_rs, 0)
+    mf_budget_rs = round(float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS)), 0)
+    eq_total_rs = round(state["cash_rs"] + reserved_rs + invested_rs + liq_val_rs + gold_val_rs, 0)
+    running_pnl = sum(p.get("running_pnl_rs", 0) for p in state["open_positions"].values())
+    realized_pnl = sum(t.get("pnl_rs", 0) for t in state["closed_trades"])
+    live_bal = kite.get_equity_live_balance() if kite is not None else None
+    return {
+        "capital_rs": state["capital_rs"],
+        "cash_rs": round(state["cash_rs"], 0),
+        "reserved_cash_rs": reserved_rs,
+        "intraday_reserve_rs": round(float(state.get("intraday_reserve_rs", 0.0)), 0),
+        "kite_live_balance_rs": round(live_bal, 0) if live_bal is not None else None,
+        "invested_rs": round(invested_rs, 0),
+        "liquid_etf_rs": liq_val_rs,
+        "gold_etf_rs": gold_val_rs,
+        "equity_total_value_rs": eq_total_rs,
+        "mf_invested_rs": mf_inv_rs,
+        "mf_current_value_rs": mf_cur_rs,
+        "mf_pnl_rs": mf_pnl_rs,
+        "mf_budget_rs": mf_budget_rs,
+        "mf_target_rs": mf_budget_rs,
+        "mf_auto_enabled": bool(mf.get("auto_enabled", True)),
+        "total_value_rs": eq_total_rs,  # strictly Equity Pool total (matches Start Equity Capital ₹2L)
+        "combined_wealth_rs": round(eq_total_rs + mf_cur_rs, 0),
+        "running_pnl_rs": round(running_pnl, 0),
+        "realized_pnl_rs": round(realized_pnl, 0),
+        "open_count": len(state["open_positions"]),
+        "submitted_count": len(state.get("submitted_orders", [])),
+        "max_positions": MAX_POSITIONS,
+        "treasury_enabled": bool(state.get("treasury_enabled", True)),
+        "last_sync_ist": state.get("last_sync_ist"),
+        "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+        "kite_token_ready": _kite_token_valid_today(),
+        "kite_login_url": f"https://kite.zerodha.com/connect/login?v=3&api_key={os.environ.get('KITE_API_KEY', '').strip()}" if os.environ.get("KITE_API_KEY", "").strip() else None,
+    }
+
+
+def _yahoo_chart_meta(ticker: str) -> dict[str, Any] | None:
+    try:
+        u = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=5m&range=1d"
+        req = urllib.request.Request(u, headers=WEB_HDR)
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return json.loads(r.read().decode("utf-8", "ignore"))["chart"]["result"][0]["meta"]
+    except Exception:
+        return None
+
+
+def is_nse_holiday_today() -> bool:
+    """Detect weekday NSE exchange holidays (e.g. Christmas Dec 25, Diwali) during market hours (>=09:17 IST)."""
+    now = now_ist()
+    if now.weekday() >= 5:
+        return True
+    if now.time() < dt.time(9, 17):
+        return False
+    today_d = now.date()
+    stale_votes = 0
+    checked = 0
+    for tk in ("^NSEI", "NIFTYBEES.NS"):
+        meta = _yahoo_chart_meta(tk)
+        ts = int((meta or {}).get("regularMarketTime") or 0)
+        if ts > 0:
+            checked += 1
+            mkt_d = dt.datetime.fromtimestamp(ts, IST).date()
+            if mkt_d == today_d:
+                return False
+            if mkt_d < today_d:
+                stale_votes += 1
+    return checked > 0 and stale_votes == checked
+
+
+def _reconcile_submitted_orders(state: dict[str, Any], kite: KiteCNCClient | None, force_expire_eod: bool = False) -> list[str]:
+    """Reconcile in-flight Kite CNC LIMIT orders against real broker fills, partial fills, rejections & 15:30 expiry."""
+    sub = state.get("submitted_orders", [])
+    if not sub or kite is None:
+        return []
+    try:
+        orders_by_id = {str(r.get("order_id")): r for r in kite.get_orders()}
+    except Exception as e:
+        print(f"Order sync warn: {e}", file=sys.stderr)
+        return []
+
+    logs: list[str] = []
+    still_open: list[dict[str, Any]] = []
+    tr = state["treasury"]
+
+    for item in sub:
+        oid = str(item.get("order_id", ""))
+        row = orders_by_id.get(oid)
+        if not row and not force_expire_eod:
+            still_open.append(item)
+            continue
+
+        status = str((row or {}).get("status", "CANCELLED" if force_expire_eod else "OPEN")).upper()
+        filled_qty = int((row or {}).get("filled_quantity") or 0)
+        avg_px = float((row or {}).get("average_price") or item.get("limit_px") or 0.0)
+        prev_qty = int(item.get("accounted_qty", 0))
+        new_qty = max(0, filled_qty - prev_qty)
+        kind = str(item.get("kind", ""))
+        sym = str(item.get("symbol", ""))
+
+        if new_qty > 0 and avg_px > 0:
+            if kind == "STOCK_BUY":
+                pos = state["open_positions"].get(sym)
+                if pos:
+                    old_q = int(pos["qty"])
+                    tot_q = old_q + new_qty
+                    pos["entry_px"] = round(((old_q * float(pos["entry_px"])) + (new_qty * avg_px)) / tot_q, 2)
+                    pos["qty"] = tot_q
+                    pos["last_close"] = avg_px
+                    pos["peak_close"] = max(float(pos.get("peak_close", avg_px)), avg_px)
+                    pos["trail_stop_px"] = round(pos["peak_close"] * (1.0 - TRAIL_STOP_PCT / 100.0), 2)
+                else:
+                    state["open_positions"][sym] = {
+                        "symbol": sym,
+                        "qty": new_qty,
+                        "entry_px": round(avg_px, 2),
+                        "last_close": round(avg_px, 2),
+                        "peak_close": round(avg_px, 2),
+                        "entry_date": item.get("date") or now_ist().date().isoformat(),
+                        "sleeve": item.get("sleeve", "CORE"),
+                        "sector": item.get("sector", "General"),
+                        "grade": item.get("grade", "A"),
+                        "order_id": oid,
+                        "running_pct": 0.0,
+                        "running_pnl_rs": 0.0,
+                        "days_held": 0,
+                        "trail_stop_px": round(avg_px * (1.0 - TRAIL_STOP_PCT / 100.0), 2),
+                    }
+                logs.append(f"🟢 FILLED BUY {sym}: +{new_qty} qty @ ₹{avg_px:.2f} [{oid}]")
+            elif kind == "STOCK_SELL":
+                pos = state["open_positions"].get(sym)
+                entry_px = float((pos or {}).get("entry_px") or item.get("entry_px") or avg_px)
+                entry_d = str((pos or {}).get("entry_date") or item.get("entry_date") or now_ist().date().isoformat())
+                proceeds = round(new_qty * avg_px, 2)
+                pnl = round((avg_px - entry_px) * new_qty, 0)
+                state["cash_rs"] = round(float(state["cash_rs"]) + proceeds, 2)
+                state["closed_trades"].append({
+                    "symbol": sym,
+                    "entry_date": entry_d,
+                    "exit_date": now_ist().date().isoformat(),
+                    "qty": new_qty,
+                    "entry_px": entry_px,
+                    "exit_px": round(avg_px, 2),
+                    "pnl_rs": pnl,
+                    "pnl_pct": round((avg_px / max(0.01, entry_px) - 1.0) * 100.0, 2),
+                    "reason": item.get("reason", "Exit"),
+                    "order_id": oid,
+                })
+                if pos:
+                    rem_q = int(pos["qty"]) - new_qty
+                    if rem_q <= 0:
+                        del state["open_positions"][sym]
+                    else:
+                        pos["qty"] = rem_q
+                logs.append(f"🔴 FILLED SELL {sym}: {new_qty} qty @ ₹{avg_px:.2f} (P&L ₹{pnl:+,.0f}) [{oid}]")
+            elif kind == "ETF_BUY":
+                bucket = tr["liquid_etf"] if sym == LIQUID_ETF else tr["gold_etf"]
+                old_q = int(bucket.get("qty", 0))
+                old_avg = float(bucket.get("avg_px", 0.0))
+                tot_q = old_q + new_qty
+                bucket["avg_px"] = round(((old_q * old_avg) + (new_qty * avg_px)) / tot_q, 2)
+                bucket["qty"] = tot_q
+                bucket["last_px"] = round(avg_px, 2)
+                logs.append(f"💧 FILLED ETF BUY {sym}: +{new_qty} qty @ ₹{avg_px:.2f} [{oid}]")
+            elif kind == "ETF_SELL":
+                bucket = tr["liquid_etf"] if sym == LIQUID_ETF else tr["gold_etf"]
+                proceeds = round(new_qty * avg_px, 2)
+                bucket["qty"] = max(0, int(bucket.get("qty", 0)) - new_qty)
+                bucket["last_px"] = round(avg_px, 2)
+                state["cash_rs"] = round(float(state["cash_rs"]) + proceeds, 2)
+                logs.append(f"💼 FILLED ETF SELL {sym}: {new_qty} qty @ ₹{avg_px:.2f} (+₹{proceeds:,.0f} cash) [{oid}]")
+
+            item["accounted_qty"] = filled_qty
+            item["accounted_rs"] = round(filled_qty * avg_px, 2)
+
+        is_terminal = status in ("COMPLETE", "CANCELLED", "REJECTED") or force_expire_eod
+        if is_terminal:
+            if kind in ("STOCK_BUY", "ETF_BUY"):
+                res_rs = float(item.get("reserved_rs", 0.0))
+                spent_rs = float(item.get("accounted_rs", 0.0))
+                refund_rs = round(max(0.0, res_rs - spent_rs), 2)
+                if refund_rs > 0:
+                    state["cash_rs"] = round(float(state["cash_rs"]) + refund_rs, 2)
+                state["reserved_cash_rs"] = round(max(0.0, float(state.get("reserved_cash_rs", 0.0)) - res_rs), 2)
+            elif kind == "STOCK_SELL":
+                pos = state["open_positions"].get(sym)
+                if pos and pos.get("pending_sell_oid") == oid:
+                    pos.pop("pending_sell_oid", None)
+            if status in ("REJECTED", "CANCELLED") and filled_qty < int(item.get("req_qty", 0)):
+                s_msg = str((row or {}).get("status_message") or status)[:90]
+                logs.append(f"⚠️ Order {sym} ({kind}) {status} ({filled_qty}/{item.get('req_qty')} filled): {s_msg} [{oid}]")
+            # Sync matching pending_order status badge
+            for po in state.get("pending_orders", []):
+                if po.get("order_id") == oid:
+                    po["status"] = "EXECUTED" if filled_qty > 0 else f"{status}"
+        else:
+            still_open.append(item)
+
+    state["submitted_orders"] = still_open
+    return logs
+
+
+def reconcile_mf_with_kite(state: dict[str, Any], kite: KiteCNCClient | None) -> list[str]:
+    """Reconcile Zerodha Coin /mf/orders (reversing any rejected orders) and /mf/holdings (syncing allotted units & avg NAV)."""
+    if kite is None:
+        return []
+    mf = state["treasury"]["mf"]
+    _sync_mf_basket(mf)
+    logs: list[str] = []
+    today_iso = now_ist().date().isoformat()
+    funds_by_isin = {str(f["isin"]): f for f in mf.get("funds", [])}
+
+    # 1. Check /mf/orders for rejections/cancellations or completions
+    mf_orders = {str(r.get("order_id")): r for r in kite.get_mf_orders() if r.get("order_id")}
+    in_flight_isins: set[str] = set()
+    for rec in mf.get("orders", []):
+        oid = str(rec.get("order_id", ""))
+        if not oid or oid.startswith("PAPER-"):
+            continue
+        cur_st = str(rec.get("status", "PLACED")).upper()
+        if cur_st in ("REJECTED_REVERSED", "COMPLETE"):
+            continue
+        krow = mf_orders.get(oid)
+        if not krow:
+            if rec.get("date") == today_iso:
+                in_flight_isins.add(str(rec.get("isin", "")))
+            continue
+        kst = str(krow.get("status", "")).upper()
+        f = funds_by_isin.get(str(rec.get("isin", "")))
+        if kst in ("REJECTED", "CANCELLED"):
+            amt = float(rec.get("amount_rs", 0.0))
+            est_u = float(rec.get("est_units", 0.0))
+            if f:
+                f["invested_rs"] = round(max(0.0, float(f.get("invested_rs", 0.0)) - amt), 2)
+                f["units"] = round(max(0.0, float(f.get("units", 0.0)) - est_u), 4)
+                f["avg_nav"] = round(f["invested_rs"] / f["units"], 2) if f["units"] > 0 else 0.0
+            rec["status"] = "REJECTED_REVERSED"
+            reason = str(krow.get("status_message") or kst)[:90]
+            logs.append(f"⚠️ Coin MF order REJECTED/REVERSED: {rec.get('name')} ₹{amt:,.0f} ({reason}) [{oid}]")
+        elif kst == "COMPLETE":
+            rec["status"] = "COMPLETE"
+        else:
+            rec["status"] = kst or cur_st
+            in_flight_isins.add(str(rec.get("isin", "")))
+
+    # 2. Sync settled T+1 units & average NAV directly from Zerodha Coin /mf/holdings
+    for h in kite.get_mf_holdings():
+        isin = str(h.get("tradingsymbol") or "").strip()
+        f = funds_by_isin.get(isin)
+        if not f or isin in in_flight_isins:
+            continue
+        qty = float(h.get("quantity") or 0.0)
+        avg_px = float(h.get("average_price") or 0.0)
+        if qty > 0 and avg_px > 0:
+            real_inv = round(qty * avg_px, 2)
+            if abs(float(f.get("units", 0.0)) - qty) > 0.001 or abs(float(f.get("invested_rs", 0.0)) - real_inv) > 2.0:
+                f["units"] = round(qty, 4)
+                f["avg_nav"] = round(avg_px, 2)
+                f["invested_rs"] = real_inv
+                logs.append(f"🏦 Synced Coin MF holding {f['name']}: {qty:.3f} units @ avg ₹{avg_px:.2f} (₹{real_inv:,.0f})")
+
+    mf["invested_rs"] = round(sum(float(x.get("invested_rs", 0.0)) for x in mf["funds"]), 2)
+    return logs
+
+
 def phase_exec() -> None:
-    if now_ist().weekday() >= 5:
-        print("09:25 exec: weekend guard — skipping.", flush=True)
+    if is_nse_holiday_today():
+        print("09:25 exec: weekend/holiday guard — NSE closed today, skipping.", flush=True)
         return
     state = load_state()
     poll_ords_commands(state)
     queued = [o for o in state.get("pending_orders", []) if o.get("status") == "QUEUED"]
     if not queued:
+        atomic_write_json(STATE_PATH, state)
         print("09:25 exec: no queued CNC orders.", flush=True)
         return
 
     if state["mode"] == "PAUSED":
+        atomic_write_json(STATE_PATH, state)
         print("09:25 exec: bot is PAUSED — skipping queued orders.", flush=True)
         return
 
@@ -1689,15 +2001,20 @@ def phase_exec() -> None:
         send_telegram(msg)
         return
 
+    # Reconcile any earlier 09:20 ETF sell before sizing 09:25 buys
+    executed_msgs = _reconcile_submitted_orders(state, kite)
+
     syms = sorted({o["symbol"] for o in queued})
     ltps = kite.get_ltp(syms) if kite else {o["symbol"]: float(o["signal_close"]) for o in queued}
+    reserve_rs = float(state.get("intraday_reserve_rs", 0.0))
+    live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
+    placed_live = False
 
-    executed_msgs = []
-    # 1. Execute SELLs first to free cash
+    # 1. Execute SELLs first
     for o in [x for x in queued if x["side"] == "SELL"]:
         sym = o["symbol"]
         pos = state["open_positions"].get(sym)
-        if not pos:
+        if not pos or pos.get("pending_sell_oid"):
             o["status"] = "SKIPPED_NO_POS"
             continue
         ltp = ltps.get(sym)
@@ -1708,36 +2025,60 @@ def phase_exec() -> None:
         qty = int(pos["qty"])
         if state["mode"] == "AUTO" and kite:
             oid = kite.place_cnc_limit(sym, "SELL", qty, limit_px, tag="QR_INV_SELL")
+            pos["pending_sell_oid"] = oid
+            o["status"] = "SUBMITTED"
+            o["order_id"] = oid
+            state.setdefault("submitted_orders", []).append({
+                "order_id": oid,
+                "kind": "STOCK_SELL",
+                "symbol": sym,
+                "req_qty": qty,
+                "limit_px": limit_px,
+                "accounted_qty": 0,
+                "accounted_rs": 0.0,
+                "entry_px": pos["entry_px"],
+                "entry_date": pos["entry_date"],
+                "reason": o["reason"],
+                "date": now_ist().date().isoformat(),
+            })
+            placed_live = True
         else:
             oid = f"PAPER-SELL-{int(time.time())}"
-        proceeds = qty * ltp
-        pnl = round((ltp - pos["entry_px"]) * qty, 0)
-        state["cash_rs"] = round(state["cash_rs"] + proceeds, 2)
-        state["closed_trades"].append({
-            "symbol": sym,
-            "entry_date": pos["entry_date"],
-            "exit_date": now_ist().date().isoformat(),
-            "qty": qty,
-            "entry_px": pos["entry_px"],
-            "exit_px": ltp,
-            "pnl_rs": pnl,
-            "pnl_pct": round((ltp / pos["entry_px"] - 1.0) * 100.0, 2),
-            "reason": o["reason"],
-            "order_id": oid,
-        })
-        del state["open_positions"][sym]
-        o["status"] = "EXECUTED"
-        o["order_id"] = oid
-        executed_msgs.append(f"🔴 SOLD {sym} {qty} qty @ ₹{ltp:.1f} (P&L ₹{pnl:+,.0f}) [{oid}]")
+            proceeds = qty * ltp
+            pnl = round((ltp - pos["entry_px"]) * qty, 0)
+            state["cash_rs"] = round(state["cash_rs"] + proceeds, 2)
+            state["closed_trades"].append({
+                "symbol": sym,
+                "entry_date": pos["entry_date"],
+                "exit_date": now_ist().date().isoformat(),
+                "qty": qty,
+                "entry_px": pos["entry_px"],
+                "exit_px": ltp,
+                "pnl_rs": pnl,
+                "pnl_pct": round((ltp / pos["entry_px"] - 1.0) * 100.0, 2),
+                "reason": o["reason"],
+                "order_id": oid,
+            })
+            del state["open_positions"][sym]
+            o["status"] = "EXECUTED"
+            o["order_id"] = oid
+            executed_msgs.append(f"🔴 PAPER SOLD {sym} {qty} qty @ ₹{ltp:.1f} (P&L ₹{pnl:+,.0f}) [{oid}]")
 
-    # 2. Execute BUYs with strict No-Chase & Hard Cap guards
+    if placed_live and kite:
+        time.sleep(2.5)
+        executed_msgs.extend(_reconcile_submitted_orders(state, kite))
+        live_bal = kite.get_equity_live_balance()
+        placed_live = False
+
+    # 2. Execute BUYs with strict No-Chase, Hard Cap & Intraday Reserve Floor guards
+    in_flight_buys = {x["symbol"] for x in state.get("submitted_orders", []) if x.get("kind") == "STOCK_BUY"}
     buys_done = 0
     for o in [x for x in queued if x["side"] == "BUY"]:
-        if buys_done >= MAX_NEW_BUYS_PER_DAY or len(state["open_positions"]) >= MAX_POSITIONS:
+        if buys_done >= MAX_NEW_BUYS_PER_DAY or (len(state["open_positions"]) + len(in_flight_buys)) >= MAX_POSITIONS:
             o["status"] = "SKIPPED_CAP"
             continue
         sym = o["symbol"]
-        if sym in state["open_positions"]:
+        if sym in state["open_positions"] or sym in in_flight_buys:
             o["status"] = "SKIPPED_DUP"
             continue
         ltp = ltps.get(sym)
@@ -1750,50 +2091,128 @@ def phase_exec() -> None:
             o["status"] = f"SKIPPED_GAP_{gap_pct:.1f}%"
             executed_msgs.append(f"⏭ SKIPPED BUY {sym}: gapped +{gap_pct:.1f}% (>+{NO_CHASE_GAP_PCT}% no-chase guard)")
             continue
-        alloc = min(float(o["target_rs"]), MAX_ORDER_RS, state["cash_rs"])
-        if state["mode"] == "AUTO" and kite:
-            live_bal = kite.get_equity_live_balance()
-            if live_bal is not None and live_bal < alloc:
-                o["status"] = "SKIPPED_INTRADAY_MARGIN_GUARD"
-                executed_msgs.append(f"🛡️ SKIPPED BUY {sym}: Kite live balance ₹{live_bal:,.0f} < ₹{alloc:,.0f} (protecting intraday margin)")
-                continue
-        qty = int(alloc // ltp)
-        if qty < 1 or qty * ltp > MAX_ORDER_RS:
+        limit_px = round(round((ltp * (1.0 + LIMIT_BUFFER_PCT / 100.0)) / 0.05) * 0.05, 2)
+        alloc = min(float(o["target_rs"]), MAX_ORDER_RS, float(state["cash_rs"]))
+        qty = int(alloc // limit_px)
+        est_reserve = round(qty * limit_px, 2)
+        if qty < 1 or est_reserve > MAX_ORDER_RS:
             o["status"] = "SKIPPED_CASH"
             continue
-        limit_px = round(ltp * (1.0 + LIMIT_BUFFER_PCT / 100.0), 2)
+        if state["mode"] == "AUTO" and kite and not _margin_allows(live_bal, est_reserve, reserve_rs):
+            o["status"] = "SKIPPED_INTRADAY_RESERVE_GUARD"
+            executed_msgs.append(
+                f"🛡️ SKIPPED BUY {sym}: Kite live bal ₹{(live_bal or 0):,.0f} − ₹{est_reserve:,.0f} < Intraday Reserve ₹{reserve_rs:,.0f}"
+            )
+            continue
+
         if state["mode"] == "AUTO" and kite:
             oid = kite.place_cnc_limit(sym, "BUY", qty, limit_px, tag="QR_INV_BUY")
+            state["cash_rs"] = round(float(state["cash_rs"]) - est_reserve, 2)
+            state["reserved_cash_rs"] = round(float(state.get("reserved_cash_rs", 0.0)) + est_reserve, 2)
+            state.setdefault("submitted_orders", []).append({
+                "order_id": oid,
+                "kind": "STOCK_BUY",
+                "symbol": sym,
+                "req_qty": qty,
+                "limit_px": limit_px,
+                "reserved_rs": est_reserve,
+                "accounted_qty": 0,
+                "accounted_rs": 0.0,
+                "sleeve": o.get("sleeve", "CORE"),
+                "sector": o.get("sector", "General"),
+                "grade": o.get("grade", "A"),
+                "date": now_ist().date().isoformat(),
+            })
+            o["status"] = "SUBMITTED"
+            o["order_id"] = oid
+            in_flight_buys.add(sym)
+            if live_bal is not None:
+                live_bal -= est_reserve
+            placed_live = True
         else:
             oid = f"PAPER-BUY-{int(time.time())}"
-        cost = round(qty * ltp, 2)
-        state["cash_rs"] = round(state["cash_rs"] - cost, 2)
-        state["open_positions"][sym] = {
-            "symbol": sym,
-            "qty": qty,
-            "entry_px": ltp,
-            "last_close": ltp,
-            "peak_close": ltp,
-            "entry_date": now_ist().date().isoformat(),
-            "sleeve": o.get("sleeve", "CORE"),
-            "sector": o.get("sector", "General"),
-            "grade": o.get("grade", "A"),
-            "order_id": oid,
-            "running_pct": 0.0,
-            "running_pnl_rs": 0.0,
-            "days_held": 0,
-            "trail_stop_px": round(ltp * (1.0 - TRAIL_STOP_PCT / 100.0), 2),
-        }
-        o["status"] = "EXECUTED"
-        o["order_id"] = oid
+            cost = round(qty * ltp, 2)
+            state["cash_rs"] = round(float(state["cash_rs"]) - cost, 2)
+            state["open_positions"][sym] = {
+                "symbol": sym,
+                "qty": qty,
+                "entry_px": ltp,
+                "last_close": ltp,
+                "peak_close": ltp,
+                "entry_date": now_ist().date().isoformat(),
+                "sleeve": o.get("sleeve", "CORE"),
+                "sector": o.get("sector", "General"),
+                "grade": o.get("grade", "A"),
+                "order_id": oid,
+                "running_pct": 0.0,
+                "running_pnl_rs": 0.0,
+                "days_held": 0,
+                "trail_stop_px": round(ltp * (1.0 - TRAIL_STOP_PCT / 100.0), 2),
+            }
+            o["status"] = "EXECUTED"
+            o["order_id"] = oid
+            executed_msgs.append(f"🟢 PAPER BOUGHT {sym} {qty} qty @ ₹{ltp:.1f} (₹{cost:,.0f}) [{oid}]")
         buys_done += 1
-        executed_msgs.append(f"🟢 BOUGHT {sym} {qty} qty @ ₹{ltp:.1f} (₹{cost:,.0f}) [{oid}]")
+
+    if placed_live and kite:
+        time.sleep(2.5)
+        executed_msgs.extend(_reconcile_submitted_orders(state, kite))
 
     state["last_exec_date"] = now_ist().date().isoformat()
     atomic_write_json(STATE_PATH, state)
+    _republish_snapshot_from_state(state, kite=kite)
     if executed_msgs:
         send_telegram(f"⚡ Invest AI 09:25 CNC Exec ({state['mode']}):\n" + "\n".join(executed_msgs))
         print("\n".join(executed_msgs), flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: 15:40 IST Post-Close Broker Fill, Coin MF & LTP Reconciliation
+# ---------------------------------------------------------------------------
+def phase_sync() -> None:
+    """15:40 IST Mon-Fri: Reconcile all DAY CNC orders (partials/cancelled/rejected), Coin MF allotments, and MTM LTPs."""
+    if is_nse_holiday_today():
+        print("15:40 sync: weekend/holiday guard — NSE closed today, skipping.", flush=True)
+        return
+    state = load_state()
+    poll_ords_commands(state)
+    kite = get_kite_client()
+    logs: list[str] = []
+
+    if kite is not None:
+        # At 15:40 IST NSE regular session is closed, so any remaining DAY orders are terminal
+        logs.extend(_reconcile_submitted_orders(state, kite, force_expire_eod=True))
+        logs.extend(reconcile_mf_with_kite(state, kite))
+
+        # Refresh live closing LTPs on open CNC holdings & treasury ETFs
+        hold_syms = sorted(state["open_positions"].keys())
+        tr = state["treasury"]
+        etf_syms = [s for s, b in [(LIQUID_ETF, tr["liquid_etf"]), (GOLD_ETF, tr["gold_etf"])] if int(b.get("qty", 0)) > 0]
+        all_syms = sorted(set(hold_syms + etf_syms))
+        if all_syms:
+            ltps = kite.get_ltp(all_syms)
+            for sym, pos in state["open_positions"].items():
+                px = ltps.get(sym)
+                if px and px > 0:
+                    pos["last_close"] = round(px, 2)
+                    pos["peak_close"] = max(float(pos.get("peak_close", px)), px)
+                    pos["running_pct"] = round((px / pos["entry_px"] - 1.0) * 100.0, 2)
+                    pos["running_pnl_rs"] = round((px - pos["entry_px"]) * pos["qty"], 0)
+                    pos["trail_stop_px"] = round(pos["peak_close"] * (1.0 - TRAIL_STOP_PCT / 100.0), 2)
+            if ltps.get(LIQUID_ETF):
+                tr["liquid_etf"]["last_px"] = round(ltps[LIQUID_ETF], 2)
+            if ltps.get(GOLD_ETF):
+                tr["gold_etf"]["last_px"] = round(ltps[GOLD_ETF], 2)
+
+    state["last_sync_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
+    atomic_write_json(STATE_PATH, state)
+    _republish_snapshot_from_state(state, kite=kite)
+    if logs:
+        msg = "🔄 Invest AI 15:40 Broker Sync:\n" + "\n".join(logs)
+        print(msg, flush=True)
+        send_telegram(msg)
+    else:
+        print("15:40 sync: state reconciled cleanly with Zerodha.", flush=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1802,15 +2221,17 @@ def phase_exec() -> None:
 # ---------------------------------------------------------------------------
 def phase_treasury_pre() -> None:
     """09:20 IST: Auto-liquidate LIQUIDCASE (80% instant Zerodha credit) if 09:25 stock BUYs need cash."""
-    if now_ist().weekday() >= 5:
+    if is_nse_holiday_today():
         return
     state = load_state()
     poll_ords_commands(state)
     if state["mode"] == "PAUSED" or not state.get("treasury_enabled", True):
+        atomic_write_json(STATE_PATH, state)
         return
 
     queued_buys = [o for o in state.get("pending_orders", []) if o.get("status") == "QUEUED" and o.get("side") == "BUY"]
     if not queued_buys:
+        atomic_write_json(STATE_PATH, state)
         return
 
     needed_rs = sum(min(float(o.get("target_rs", 0)), MAX_ORDER_RS) for o in queued_buys[:MAX_NEW_BUYS_PER_DAY])
@@ -1837,15 +2258,34 @@ def phase_treasury_pre() -> None:
     if sell_qty < 1:
         return
 
-    limit_px = round(px * 0.9985, 2)
-    oid = kite.place_cnc_limit(LIQUID_ETF, "SELL", sell_qty, limit_px, tag="QR_TR_LIQ_SELL") if (state["mode"] == "AUTO" and kite) else f"PAPER-LIQ-SELL-{int(time.time())}"
-    proceeds = round(sell_qty * px, 2)
-    liq["qty"] = int(liq["qty"]) - sell_qty
-    liq["last_px"] = px
-    state["cash_rs"] = round(float(state["cash_rs"]) + proceeds, 2)
+    limit_px = round(round((px * 0.9985) / 0.05) * 0.05, 2)
+    logs: list[str] = []
+    if state["mode"] == "AUTO" and kite:
+        oid = kite.place_cnc_limit(LIQUID_ETF, "SELL", sell_qty, limit_px, tag="QR_TR_LIQ_SELL")
+        state.setdefault("submitted_orders", []).append({
+            "order_id": oid,
+            "kind": "ETF_SELL",
+            "symbol": LIQUID_ETF,
+            "req_qty": sell_qty,
+            "limit_px": limit_px,
+            "accounted_qty": 0,
+            "accounted_rs": 0.0,
+            "date": now_ist().date().isoformat(),
+        })
+        time.sleep(2.5)
+        logs.extend(_reconcile_submitted_orders(state, kite))
+    else:
+        oid = f"PAPER-LIQ-SELL-{int(time.time())}"
+        proceeds = round(sell_qty * px, 2)
+        liq["qty"] = int(liq["qty"]) - sell_qty
+        liq["last_px"] = px
+        state["cash_rs"] = round(float(state["cash_rs"]) + proceeds, 2)
+        logs.append(f"💼 PAPER Sold {sell_qty} {LIQUID_ETF} @ ₹{px:.2f} (₹{proceeds:,.0f}) [{oid}]")
+
     tr["last_sweep_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
     atomic_write_json(STATE_PATH, state)
-    msg = f"💼 Agent 7 (09:20 Pre-Exec): Sold {sell_qty} {LIQUID_ETF} @ ₹{px:.2f} (₹{proceeds:,.0f}) to fund 09:25 stock buys [{oid}]"
+    _republish_snapshot_from_state(state, kite=kite)
+    msg = f"💼 Agent 7 (09:20 Pre-Exec {LIQUID_ETF}):\n" + ("\n".join(logs) if logs else f"Submitted SELL {sell_qty} {LIQUID_ETF} @ ₹{limit_px:.2f} [{oid}]")
     print(msg, flush=True)
     send_telegram(msg)
 
@@ -1855,17 +2295,17 @@ def phase_treasury_pre() -> None:
 # NO blind SIP — daily AMFI NAV + live 14:15 intraday dip-averaging & pacing
 # ---------------------------------------------------------------------------
 def fetch_yahoo_intraday_chg_pct(ticker: str) -> float | None:
-    try:
-        u = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=5m&range=1d"
-        req = urllib.request.Request(u, headers=WEB_HDR)
-        with urllib.request.urlopen(req, timeout=8) as r:
-            meta = json.loads(r.read().decode("utf-8", "ignore"))["chart"]["result"][0]["meta"]
-        px = float(meta.get("regularMarketPrice") or 0.0)
-        prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
-        if px > 0 and prev > 0:
-            return round((px / prev - 1.0) * 100.0, 2)
-    except Exception:
-        pass
+    meta = _yahoo_chart_meta(ticker)
+    if not meta:
+        return None
+    ts = int(meta.get("regularMarketTime") or 0)
+    if ts > 0 and dt.datetime.fromtimestamp(ts, IST).date() != now_ist().date():
+        # Holiday or pre-open stale quote — do not treat yesterday's move as today's live intraday dip
+        return None
+    px = float(meta.get("regularMarketPrice") or 0.0)
+    prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+    if px > 0 and prev > 0:
+        return round((px / prev - 1.0) * 100.0, 2)
     return None
 
 
@@ -2081,34 +2521,21 @@ def refresh_mf_scores(state: dict[str, Any], use_intraday: bool = False) -> dict
     return bench_chgs
 
 
-def _republish_snapshot_from_state(state: dict[str, Any]) -> bool:
+def _republish_snapshot_from_state(state: dict[str, Any], kite: KiteCNCClient | None = None) -> bool:
     snap_p = DATA_DIR / "latest_snapshot.json"
     if not snap_p.exists():
         return False
     try:
         snap = json.loads(snap_p.read_text(encoding="utf-8"))
-        tr = state["treasury"]
-        mf = tr["mf"]
-        liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
-        gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
-        mf_val_rs = round(float(mf.get("invested_rs", 0.0)), 0)
-        mf_budget_rs = round(float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS)), 0)
-        invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+        kite_opt = kite if kite is not None else get_kite_client()
         snap["updated_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
         snap["mode"] = state["mode"]
-        snap["treasury"] = tr
-        port = snap.setdefault("portfolio", {})
-        port["capital_rs"] = state["capital_rs"]
-        port["cash_rs"] = round(state["cash_rs"], 0)
-        port["liquid_etf_rs"] = liq_val_rs
-        port["gold_etf_rs"] = gold_val_rs
-        port["mf_invested_rs"] = mf_val_rs
-        port["mf_budget_rs"] = mf_budget_rs
-        port["mf_target_rs"] = mf_budget_rs
-        port["mf_auto_enabled"] = bool(mf.get("auto_enabled", True))
-        port["treasury_enabled"] = bool(state.get("treasury_enabled", True))
-        port["kite_token_ready"] = _kite_token_valid_today()
-        port["total_value_rs"] = round(state["cash_rs"] + invested_rs + liq_val_rs + gold_val_rs + mf_val_rs, 0)
+        snap["treasury"] = state["treasury"]
+        snap["open_positions"] = list(state["open_positions"].values())
+        snap["submitted_orders"] = state.get("submitted_orders", [])
+        snap["pending_orders"] = state.get("pending_orders", [])
+        snap["closed_trades"] = state.get("closed_trades", [])[-30:]
+        snap["portfolio"] = _compute_portfolio_summary(state, kite=kite_opt)
         atomic_write_json(snap_p, snap)
         return publish_ords_snapshot(snap)
     except Exception as e:
@@ -2118,22 +2545,25 @@ def _republish_snapshot_from_state(state: dict[str, Any]) -> bool:
 
 def phase_mf_monitor() -> None:
     """14:15 IST Mon-Fri: Daily Dynamic Direct MF Monitor & Zerodha Coin Executor (15 min before 14:30 same-day NAV cutoff)."""
-    if now_ist().weekday() >= 5:
-        print("14:15 mf_monitor: weekend guard — skipping.", flush=True)
+    if is_nse_holiday_today():
+        print("14:15 mf_monitor: weekend/holiday guard — NSE closed today, skipping.", flush=True)
         return
     state = load_state()
     poll_ords_commands(state)
+    kite = get_kite_client() if state["mode"] == "AUTO" else None
+    if kite is not None:
+        reconcile_mf_with_kite(state, kite)
+
     bench_chgs = refresh_mf_scores(state, use_intraday=True)
     mf = state["treasury"]["mf"]
     today_iso = now_ist().date().isoformat()
 
     if state["mode"] == "PAUSED" or not bool(mf.get("auto_enabled", True)):
         atomic_write_json(STATE_PATH, state)
-        _republish_snapshot_from_state(state)
+        _republish_snapshot_from_state(state, kite=kite)
         print(f"14:15 mf_monitor: scores refreshed (paused={state['mode']=='PAUSED'}, mf_auto={mf.get('auto_enabled')}); no order placed.", flush=True)
         return
 
-    kite = get_kite_client() if state["mode"] == "AUTO" else None
     if state["mode"] == "AUTO" and kite is None:
         atomic_write_json(STATE_PATH, state)
         _republish_snapshot_from_state(state)
@@ -2141,6 +2571,7 @@ def phase_mf_monitor() -> None:
         return
 
     budget_rs = float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS))
+    reserve_rs = float(state.get("intraday_reserve_rs", 0.0))
     # Rank qualifying funds by highest Opportunity Score, tie-breaking by largest rupee shortfall
     qual = [f for f in mf["funds"] if float(f.get("recommended_tranche_rs", 0.0)) >= float(f.get("min_rs", 500.0))]
     qual.sort(
@@ -2153,7 +2584,7 @@ def phase_mf_monitor() -> None:
 
     if not qual:
         atomic_write_json(STATE_PATH, state)
-        _republish_snapshot_from_state(state)
+        _republish_snapshot_from_state(state, kite=kite)
         top_s = max((int(f.get("opportunity_score", 0)) for f in mf["funds"]), default=0)
         print(f"14:15 mf_monitor: holding fire (max opportunity score {top_s}/100, benchmarks={bench_chgs}).", flush=True)
         return
@@ -2169,12 +2600,28 @@ def phase_mf_monitor() -> None:
         tranche = math.floor(tranche / 500.0) * 500.0
         if tranche < float(f.get("min_rs", 500.0)):
             continue
-        if live_bal is not None and live_bal < tranche:
-            exec_lines.append(f"🛡️ Skipped {f['name']} ₹{tranche:,.0f}: Kite live balance ₹{live_bal:,.0f} < ₹{tranche:,.0f} (protecting intraday margin)")
+        if not _margin_allows(live_bal, tranche, reserve_rs):
+            exec_lines.append(
+                f"🛡️ Skipped {f['name']} ₹{tranche:,.0f}: Kite live bal ₹{(live_bal or 0):,.0f} − ₹{tranche:,.0f} < Intraday Reserve ₹{reserve_rs:,.0f}"
+            )
             continue
+
         oid = kite.place_mf_buy(f["isin"], tranche, tag="QR_MF_DYN") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
+        order_status = "PLACED" if (state["mode"] == "AUTO" and kite) else "PAPER_COMPLETE"
+        if state["mode"] == "AUTO" and kite:
+            time.sleep(2.0)
+            mfo = {str(r.get("order_id")): r for r in kite.get_mf_orders() if r.get("order_id")}
+            krow = mfo.get(oid)
+            if krow:
+                kst = str(krow.get("status", "")).upper()
+                if kst in ("REJECTED", "CANCELLED"):
+                    reason = str(krow.get("status_message") or kst)[:90]
+                    exec_lines.append(f"⚠️ Coin MF order rejected by Zerodha: {f['name']} ₹{tranche:,.0f} ({reason}) [{oid}]")
+                    continue
+                order_status = kst or "PLACED"
+
         nav_est = float(f.get("last_nav") or 10.0)
-        est_units = tranche / max(0.01, nav_est)
+        est_units = round(tranche / max(0.01, nav_est), 4)
         old_inv = float(f.get("invested_rs", 0.0))
         old_units = float(f.get("units", 0.0))
         new_inv = round(old_inv + tranche, 2)
@@ -2191,20 +2638,22 @@ def phase_mf_monitor() -> None:
             "isin": f["isin"],
             "name": f["name"],
             "amount_rs": tranche,
+            "est_units": est_units,
             "score": int(f.get("opportunity_score", 0)),
             "trigger": f.get("rationale", ""),
+            "status": order_status,
             "order_id": oid,
         })
         mf["orders"] = mf["orders"][-60:]
         if live_bal is not None:
             live_bal -= tranche
         exec_lines.append(
-            f"🏦 {f['name']} ₹{tranche:,.0f} · Score {f['opportunity_score']}/100 ({f['rationale']}) "
+            f"🏦 {f['name']} ₹{tranche:,.0f} ({order_status}) · Score {f['opportunity_score']}/100 ({f['rationale']}) "
             f"[Total MF ₹{mf['invested_rs']:,.0f} / ₹{budget_rs:,.0f}] [{oid}]"
         )
 
     atomic_write_json(STATE_PATH, state)
-    _republish_snapshot_from_state(state)
+    _republish_snapshot_from_state(state, kite=kite)
     if exec_lines:
         msg = f"🎯 Agent 7 Dynamic MF Entry (14:15 IST · Same-Day NAV · {state['mode']}):\n" + "\n".join(exec_lines)
         print(msg, flush=True)
@@ -2215,11 +2664,12 @@ def phase_mf_monitor() -> None:
 
 def phase_treasury_post() -> None:
     """09:35 IST: Sweep idle Active Equity cash into LIQUIDCASE / GOLDBEES (Direct MFs run separately at 14:15 IST)."""
-    if now_ist().weekday() >= 5:
+    if is_nse_holiday_today():
         return
     state = load_state()
     poll_ords_commands(state)
     if state["mode"] == "PAUSED" or not state.get("treasury_enabled", True):
+        atomic_write_json(STATE_PATH, state)
         print("09:35 treasury: paused or treasury disabled.", flush=True)
         return
 
@@ -2227,6 +2677,9 @@ def phase_treasury_post() -> None:
     if state["mode"] == "AUTO" and kite is None:
         print("09:35 treasury: Kite token not set today — skipping.", flush=True)
         return
+
+    # Reconcile any 09:25 stock orders first so free cash is accurate
+    actions = _reconcile_submitted_orders(state, kite)
 
     # Check regime from latest snapshot
     regime_bull = True
@@ -2240,9 +2693,9 @@ def phase_treasury_post() -> None:
     tr = state["treasury"]
     liq = tr["liquid_etf"]
     gold = tr["gold_etf"]
-    actions = []
-
+    reserve_rs = float(state.get("intraday_reserve_rs", 0.0))
     live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
+    placed_live = False
 
     # Idle Active Equity Cash Sweep into LIQUIDCASE (Bull: 100% Liquid | Bear: 70% Liquid + 30% GOLDBEES)
     excess = float(state["cash_rs"]) - CASH_BUFFER_RS
@@ -2254,82 +2707,114 @@ def phase_treasury_post() -> None:
             px = ltps.get(sym)
             if not px or px <= 0:
                 continue
-            qty = int(amt // px)
-            cost = round(qty * px, 2)
-            if qty < 1 or cost < 2000.0:
+            limit_px = round(round((px * 1.0015) / 0.05) * 0.05, 2)
+            qty = int(amt // limit_px)
+            est_reserve = round(qty * limit_px, 2)
+            if qty < 1 or est_reserve < 2000.0:
                 continue
-            if live_bal is not None and live_bal < cost:
-                actions.append(f"🛡️ Skipped {sym} sweep (Kite live bal ₹{live_bal:,.0f} < ₹{cost:,.0f})")
+            if not _margin_allows(live_bal, est_reserve, reserve_rs):
+                actions.append(
+                    f"🛡️ Skipped {sym} sweep (Kite live bal ₹{(live_bal or 0):,.0f} − ₹{est_reserve:,.0f} < Intraday Reserve ₹{reserve_rs:,.0f})"
+                )
                 continue
-            limit_px = round(px * 1.0015, 2)
-            oid = kite.place_cnc_limit(sym, "BUY", qty, limit_px, tag="QR_TR_SWEEP") if (state["mode"] == "AUTO" and kite) else f"PAPER-ETF-{int(time.time())}"
-            old_qty = int(bucket.get("qty", 0))
-            old_avg = float(bucket.get("avg_px", 0.0))
-            new_qty = old_qty + qty
-            bucket["avg_px"] = round(((old_qty * old_avg) + cost) / new_qty, 2)
-            bucket["qty"] = new_qty
-            bucket["last_px"] = px
-            state["cash_rs"] = round(float(state["cash_rs"]) - cost, 2)
-            if live_bal is not None:
-                live_bal -= cost
-            actions.append(f"💧 Swept {qty} {sym} @ ₹{px:.2f} (₹{cost:,.0f}) [{oid}]")
+            if state["mode"] == "AUTO" and kite:
+                oid = kite.place_cnc_limit(sym, "BUY", qty, limit_px, tag="QR_TR_SWEEP")
+                state["cash_rs"] = round(float(state["cash_rs"]) - est_reserve, 2)
+                state["reserved_cash_rs"] = round(float(state.get("reserved_cash_rs", 0.0)) + est_reserve, 2)
+                state.setdefault("submitted_orders", []).append({
+                    "order_id": oid,
+                    "kind": "ETF_BUY",
+                    "symbol": sym,
+                    "req_qty": qty,
+                    "limit_px": limit_px,
+                    "reserved_rs": est_reserve,
+                    "accounted_qty": 0,
+                    "accounted_rs": 0.0,
+                    "date": now_ist().date().isoformat(),
+                })
+                if live_bal is not None:
+                    live_bal -= est_reserve
+                placed_live = True
+            else:
+                oid = f"PAPER-ETF-{int(time.time())}"
+                cost = round(qty * px, 2)
+                old_qty = int(bucket.get("qty", 0))
+                old_avg = float(bucket.get("avg_px", 0.0))
+                new_qty = old_qty + qty
+                bucket["avg_px"] = round(((old_qty * old_avg) + cost) / new_qty, 2)
+                bucket["qty"] = new_qty
+                bucket["last_px"] = px
+                state["cash_rs"] = round(float(state["cash_rs"]) - cost, 2)
+                actions.append(f"💧 PAPER Swept {qty} {sym} @ ₹{px:.2f} (₹{cost:,.0f}) [{oid}]")
+
+    if placed_live and kite:
+        time.sleep(2.5)
+        actions.extend(_reconcile_submitted_orders(state, kite))
 
     if actions:
         tr["last_sweep_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
         atomic_write_json(STATE_PATH, state)
-        _republish_snapshot_from_state(state)
+        _republish_snapshot_from_state(state, kite=kite)
         msg = f"💼 Agent 7 (Fund Manager · 09:35 Sweep · {'BULL' if regime_bull else 'BEAR'}):\n" + "\n".join(actions) + f"\nRemaining Free Cash: ₹{state['cash_rs']:,.0f}"
         print(msg, flush=True)
         send_telegram(msg)
     else:
+        atomic_write_json(STATE_PATH, state)
         print(f"09:35 treasury: no sweep needed (free cash ₹{state['cash_rs']:,.0f}).", flush=True)
 
 
 def main() -> None:
     load_env_file(ENV_PATH)
     parser = argparse.ArgumentParser(description="Quant Radar NSE Investment Committee & Kite CNC Auto-Executor")
-    parser.add_argument("--phase", choices=["eod", "exec", "treasury_pre", "treasury_post", "mf_monitor", "token", "status"], required=True)
+    parser.add_argument("--phase", choices=["eod", "exec", "sync", "treasury_pre", "treasury_post", "mf_monitor", "token", "status"], required=True)
     parser.add_argument("--skip-download", action="store_true", help="Skip NSE download and scan existing DB")
     args = parser.parse_args()
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    init_db(conn)
-    try:
-        if args.phase == "eod":
-            phase_eod(conn, skip_download=args.skip_download)
-        elif args.phase == "exec":
-            phase_exec()
-        elif args.phase == "treasury_pre":
-            phase_treasury_pre()
-        elif args.phase == "treasury_post":
-            phase_treasury_post()
-        elif args.phase == "mf_monitor":
-            phase_mf_monitor()
-        elif args.phase == "token":
-            st = load_state()
-            applied = poll_ords_commands(st)
-            if applied:
-                atomic_write_json(STATE_PATH, st)
-                _republish_snapshot_from_state(st)
-                print("Applied commands:", applied, flush=True)
-        elif args.phase == "status":
-            st = load_state()
-            mf = st["treasury"]["mf"]
-            print(json.dumps({
-                "mode": st["mode"],
-                "capital_rs": st["capital_rs"],
-                "cash_rs": st["cash_rs"],
-                "mf_budget_rs": mf.get("budget_rs", MF_BUDGET_DEFAULT_RS),
-                "mf_invested_rs": mf.get("invested_rs", 0.0),
-                "mf_auto_enabled": mf.get("auto_enabled", True),
-                "open_positions": len(st["open_positions"]),
-                "pending_orders": len(st["pending_orders"]),
-                "kite_token_ready": _kite_token_valid_today(),
-                "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
-            }, indent=2))
-    finally:
-        conn.close()
+    with StateLock():
+        conn = sqlite3.connect(str(DB_PATH))
+        init_db(conn)
+        try:
+            if args.phase == "eod":
+                phase_eod(conn, skip_download=args.skip_download)
+            elif args.phase == "exec":
+                phase_exec()
+            elif args.phase == "sync":
+                phase_sync()
+            elif args.phase == "treasury_pre":
+                phase_treasury_pre()
+            elif args.phase == "treasury_post":
+                phase_treasury_post()
+            elif args.phase == "mf_monitor":
+                phase_mf_monitor()
+            elif args.phase == "token":
+                st = load_state()
+                applied = poll_ords_commands(st)
+                if applied:
+                    atomic_write_json(STATE_PATH, st)
+                    _republish_snapshot_from_state(st)
+                    print("Applied commands:", applied, flush=True)
+            elif args.phase == "status":
+                st = load_state()
+                mf = st["treasury"]["mf"]
+                print(json.dumps({
+                    "mode": st["mode"],
+                    "capital_rs": st["capital_rs"],
+                    "cash_rs": st["cash_rs"],
+                    "reserved_cash_rs": st.get("reserved_cash_rs", 0.0),
+                    "intraday_reserve_rs": st.get("intraday_reserve_rs", 0.0),
+                    "mf_budget_rs": mf.get("budget_rs", MF_BUDGET_DEFAULT_RS),
+                    "mf_invested_rs": mf.get("invested_rs", 0.0),
+                    "mf_auto_enabled": mf.get("auto_enabled", True),
+                    "open_positions": len(st["open_positions"]),
+                    "submitted_orders": len(st.get("submitted_orders", [])),
+                    "pending_orders": len(st["pending_orders"]),
+                    "last_sync_ist": st.get("last_sync_ist"),
+                    "kite_token_ready": _kite_token_valid_today(),
+                    "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
+                }, indent=2))
+        finally:
+            conn.close()
 
 
 if __name__ == "__main__":

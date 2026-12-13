@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Pause, Play, RefreshCw, ShieldAlert, ShieldCheck, XCircle } from "lucide-react";
 import { buildTradingChartsUrl } from "@/utils/tradingCharts";
 
@@ -63,6 +63,8 @@ export type InvestCandidate = {
   confidence?: number;
   bull?: string;
   bear?: string;
+  key_catalyst?: string;
+  invalidation?: string;
   ai_active?: boolean;
   bulk_block?: string[];
 };
@@ -80,19 +82,28 @@ export type InvestSnapshot = {
   portfolio: {
     capital_rs: number;
     cash_rs: number;
+    reserved_cash_rs?: number;
+    intraday_reserve_rs?: number;
+    kite_live_balance_rs?: number | null;
     invested_rs: number;
     liquid_etf_rs?: number;
     gold_etf_rs?: number;
+    equity_total_value_rs?: number;
     mf_invested_rs?: number;
+    mf_current_value_rs?: number;
+    mf_pnl_rs?: number;
     mf_budget_rs?: number;
     mf_target_rs?: number;
     mf_auto_enabled?: boolean;
     total_value_rs: number;
+    combined_wealth_rs?: number;
     running_pnl_rs: number;
     realized_pnl_rs: number;
     open_count: number;
+    submitted_count?: number;
     max_positions: number;
     treasury_enabled?: boolean;
+    last_sync_ist?: string | null;
     ai_enabled: boolean;
     kite_token_ready: boolean;
     kite_login_url?: string | null;
@@ -107,6 +118,17 @@ export type InvestSnapshot = {
       last_mf_date?: string | null;
       last_monitor_ist?: string | null;
       intraday_benchmarks?: Record<string, number>;
+      orders?: Array<{
+        date: string;
+        isin: string;
+        name: string;
+        amount_rs: number;
+        est_units?: number;
+        score?: number;
+        trigger?: string;
+        status?: string;
+        order_id: string;
+      }>;
       funds?: Array<{
         isin: string;
         amfi_code?: number;
@@ -134,6 +156,16 @@ export type InvestSnapshot = {
     last_sweep_ist?: string | null;
   };
   open_positions: InvestPosition[];
+  submitted_orders?: Array<{
+    order_id: string;
+    kind: string;
+    symbol: string;
+    req_qty: number;
+    limit_px: number;
+    reserved_rs?: number;
+    accounted_qty?: number;
+    date?: string;
+  }>;
   pending_orders: InvestOrder[];
   shortlist: InvestCandidate[];
   closed_trades: Array<{
@@ -146,6 +178,7 @@ export type InvestSnapshot = {
     pnl_rs: number;
     pnl_pct: number;
     reason: string;
+    order_id?: string;
   }>;
 };
 
@@ -178,12 +211,20 @@ export default function InvestClient({
   const [mfBudgetInput, setMfBudgetInput] = useState(
     String(initialData?.portfolio?.mf_budget_rs ?? initialData?.treasury?.mf?.budget_rs ?? 500000),
   );
+  const [reserveInput, setReserveInput] = useState(String(initialData?.portfolio?.intraday_reserve_rs ?? 0));
+
+  useEffect(() => {
+    if (!data) return;
+    setBudgetInput(String(data.portfolio.capital_rs ?? 200000));
+    setMfBudgetInput(String(data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000));
+    setReserveInput(String(data.portfolio.intraday_reserve_rs ?? 0));
+  }, [data]);
 
   const refresh = useCallback(async () => {
     setBusy(true);
     setErr(null);
     try {
-      const r = await fetch("/api/invest", { cache: "default" });
+      const r = await fetch("/api/invest?fresh=1", { cache: "no-store" });
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       setData((await r.json()) as InvestSnapshot);
     } catch (e) {
@@ -207,7 +248,7 @@ export default function InvestClient({
       setCtrlMsg(
         action === "SET_KITE_REQUEST_TOKEN"
           ? "Kite token sent to VM2 — exchange & Telegram confirmation will arrive within ~2 min."
-          : `Command queued: ${action}${symbol ? ` ${symbol}` : ""}`,
+          : `Command queued: ${action}${symbol ? ` ${symbol}` : ""} (VM2 syncs every ≤2 min — click Refresh shortly).`,
       );
       if (action === "SET_KITE_REQUEST_TOKEN") {
         setKiteTokenInput("");
@@ -358,33 +399,48 @@ export default function InvestClient({
         <>
           <section className="grid grid-cols-2 gap-3 lg:grid-cols-5">
             <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-3.5">
-              <div className="text-[11px] uppercase text-slate-400">Total Value</div>
-              <div className="mt-1 text-lg font-bold tabular-nums text-slate-50">{fmtInr(data.portfolio.total_value_rs)}</div>
-              <div className="text-[11px] text-slate-400">Start {fmtInr(data.portfolio.capital_rs)}</div>
+              <div className="text-[11px] uppercase text-slate-400">Equity Pool Value</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-slate-50">
+                {fmtInr(data.portfolio.equity_total_value_rs ?? data.portfolio.total_value_rs)}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Start {fmtInr(data.portfolio.capital_rs)} · Cash {fmtInr(data.portfolio.cash_rs)}
+              </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-3.5">
-              <div className="text-[11px] uppercase text-slate-400">Invested / Cash</div>
-              <div className="mt-1 text-lg font-bold tabular-nums text-slate-50">{fmtInr(data.portfolio.invested_rs)}</div>
-              <div className="text-[11px] text-slate-400">Cash {fmtInr(data.portfolio.cash_rs)}</div>
+              <div className="text-[11px] uppercase text-slate-400">Direct MF Value</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-emerald-300">
+                {fmtInr(data.portfolio.mf_current_value_rs ?? data.portfolio.mf_invested_rs ?? 0)}
+              </div>
+              <div className="text-[11px] text-slate-400">
+                Cost {fmtInr(data.portfolio.mf_invested_rs ?? 0)} · P&amp;L {fmtInr(data.portfolio.mf_pnl_rs ?? 0, true)}
+              </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-3.5">
-              <div className="text-[11px] uppercase text-slate-400">Running P&amp;L</div>
+              <div className="text-[11px] uppercase text-slate-400">Equity P&amp;L</div>
               <div className={`mt-1 text-lg font-bold tabular-nums ${data.portfolio.running_pnl_rs >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                 {fmtInr(data.portfolio.running_pnl_rs, true)}
               </div>
               <div className="text-[11px] text-slate-400">Realized {fmtInr(data.portfolio.realized_pnl_rs, true)}</div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-3.5">
-              <div className="text-[11px] uppercase text-slate-400">Open Holdings</div>
+              <div className="text-[11px] uppercase text-slate-400">Open CNC Holdings</div>
               <div className="mt-1 text-lg font-bold tabular-nums text-slate-50">
                 {data.portfolio.open_count} / {data.portfolio.max_positions}
               </div>
-              <div className="text-[11px] text-slate-400">5 Core · 5 Growth</div>
+              <div className="text-[11px] text-slate-400">
+                5 Core · 5 Growth{(data.portfolio.submitted_count ?? 0) > 0 ? ` · ${data.portfolio.submitted_count} In-Flight` : ""}
+              </div>
             </div>
             <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-3.5">
-              <div className="text-[11px] uppercase text-slate-400">Queued 09:25 Orders</div>
-              <div className="mt-1 text-lg font-bold tabular-nums text-cyan-300">{queued.length}</div>
-              <div className="text-[11px] text-slate-400">CNC Limit ±0.3%</div>
+              <div className="text-[11px] uppercase text-slate-400">Queued 09:25 · F&amp;O Floor</div>
+              <div className="mt-1 text-lg font-bold tabular-nums text-cyan-300">{queued.length} Queued</div>
+              <div className="text-[11px] text-slate-400">
+                Floor {fmtInr(data.portfolio.intraday_reserve_rs ?? 0)}
+                {data.portfolio.kite_live_balance_rs !== null && data.portfolio.kite_live_balance_rs !== undefined
+                  ? ` · Kite ${fmtInr(data.portfolio.kite_live_balance_rs)}`
+                  : ""}
+              </div>
             </div>
           </section>
 
@@ -393,10 +449,29 @@ export default function InvestClient({
               <div>
                 <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; Wealth Treasury (Ring-Fenced from Intraday)</h2>
                 <p className="text-[11px] text-slate-400">
-                  Active Equity ({fmtInr(data.portfolio.capital_rs)}): AI Stocks + {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} / {data.treasury?.gold_etf?.symbol || "GOLDBEES"} · Separate Direct MF Pool ({fmtInr(data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000)}): Daily 14:15 IST dynamic dip-averaging (no blind SIP)
+                  Active Equity ({fmtInr(data.portfolio.capital_rs)}): AI Stocks + {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} / {data.treasury?.gold_etf?.symbol || "GOLDBEES"} · Separate Direct MF Pool ({fmtInr(data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000)}) · Untouchable F&amp;O Margin Floor ({fmtInr(data.portfolio.intraday_reserve_rs ?? 0)})
+                  {data.portfolio.last_sync_ist ? ` · Broker Sync ${data.portfolio.last_sync_ist}` : ""}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step={25000}
+                  value={reserveInput}
+                  onChange={(e) => setReserveInput(e.target.value)}
+                  className="w-28 rounded-lg border border-amber-800/70 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-amber-200"
+                  aria-label="Untouchable Intraday F&O Margin Reserve Floor in INR"
+                  title="Invest AI will never spend Kite live balance below this floor"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => sendCtrl("SET_INTRADAY_RESERVE", undefined, undefined, Number(reserveInput))}
+                  className="rounded-lg border border-amber-700 bg-amber-950/60 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-amber-900/60"
+                >
+                  Set F&amp;O Floor (₹)
+                </button>
                 <input
                   type="number"
                   min={20000}
@@ -747,14 +822,33 @@ export default function InvestClient({
                         {c.pe !== null ? c.pe.toFixed(1) : "—"}
                         <div className="text-[10px] text-slate-400">PEG {c.peg !== null ? c.peg.toFixed(1) : "—"}</div>
                       </td>
-                      <td className="max-w-[300px] py-2.5 pr-3 text-[11px] text-slate-300">
-                        <div>{c.notes}</div>
-                        {c.ai_active && c.bull && (
-                          <div className="mt-1 text-[10px] text-emerald-300/90">Bull: {c.bull}</div>
-                        )}
-                        {c.ai_active && c.bear && (
-                          <div className="text-[10px] text-rose-300/90">Bear: {c.bear}</div>
-                        )}
+                      <td className="max-w-[340px] py-2.5 pr-3 text-[11px] text-slate-300">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {c.verdict && c.verdict !== "PASS" && (
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                c.verdict === "STRONG_BUY"
+                                  ? "bg-emerald-950 text-emerald-300"
+                                  : c.verdict === "WATCH"
+                                    ? "bg-amber-950 text-amber-300"
+                                    : "bg-cyan-950 text-cyan-300"
+                              }`}
+                            >
+                              {c.verdict.replace(/_/g, " ")}
+                              {c.confidence ? ` · ${c.confidence}%` : ""}
+                            </span>
+                          )}
+                          {(c.bulk_block ?? []).map((bb, idx) => (
+                            <span key={idx} className="rounded bg-purple-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-purple-300">
+                              {bb}
+                            </span>
+                          ))}
+                        </div>
+                        <div className="mt-0.5">{c.notes}</div>
+                        {c.key_catalyst && <div className="mt-0.5 text-[10px] text-cyan-300">Catalyst: {c.key_catalyst}</div>}
+                        {c.ai_active && c.bull && <div className="mt-1 text-[10px] text-emerald-300/90">Bull: {c.bull}</div>}
+                        {c.ai_active && c.bear && <div className="text-[10px] text-rose-300/90">Bear: {c.bear}</div>}
+                        {c.invalidation && <div className="text-[10px] text-slate-400">Stop/Exit: {c.invalidation}</div>}
                       </td>
                       <td className="py-2.5 text-right whitespace-nowrap">
                         <a href={buildTradingChartsUrl(c.symbol, c.symbol)} target="_blank" rel="noopener noreferrer" className="mr-2 text-cyan-400 hover:underline">
@@ -770,6 +864,101 @@ export default function InvestClient({
               </table>
             </div>
           </section>
+
+          {((data.submitted_orders?.length ?? 0) > 0 ||
+            (data.treasury?.mf?.orders?.length ?? 0) > 0 ||
+            data.closed_trades.length > 0) && (
+            <section className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-4">
+                <h2 className="mb-2.5 text-sm font-bold text-slate-100">
+                  Direct Mutual Fund Order Log ({data.treasury?.mf?.orders?.length ?? 0})
+                </h2>
+                {(data.treasury?.mf?.orders?.length ?? 0) === 0 ? (
+                  <div className="text-xs text-slate-400">No Zerodha Coin MF orders placed yet.</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                        <tr>
+                          <th className="py-1.5 pr-2">Date</th>
+                          <th className="py-1.5 pr-2">Fund</th>
+                          <th className="py-1.5 pr-2 text-right">Amount</th>
+                          <th className="py-1.5 pr-2 text-right">Score</th>
+                          <th className="py-1.5">Status / Order ID</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {[...(data.treasury?.mf?.orders ?? [])].reverse().slice(0, 15).map((m, i) => (
+                          <tr key={`${m.order_id}-${i}`}>
+                            <td className="py-1.5 pr-2 whitespace-nowrap text-slate-400">{m.date}</td>
+                            <td className="py-1.5 pr-2 font-medium text-slate-200">{m.name}</td>
+                            <td className="py-1.5 pr-2 text-right tabular-nums text-emerald-300">{fmtInr(m.amount_rs)}</td>
+                            <td className="py-1.5 pr-2 text-right tabular-nums">{m.score ?? "—"}</td>
+                            <td className="py-1.5 text-[11px] text-slate-300">
+                              <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold">
+                                {m.status || "PLACED"}
+                              </span>{" "}
+                              <span className="text-[10px] text-slate-500">{m.order_id}</span>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-[#0b1220] p-4">
+                <h2 className="mb-2.5 text-sm font-bold text-slate-100">
+                  Closed CNC Trades &amp; In-Flight Fills ({data.closed_trades.length + (data.submitted_orders?.length ?? 0)})
+                </h2>
+                {(data.submitted_orders?.length ?? 0) > 0 && (
+                  <div className="mb-3 rounded-lg border border-cyan-900/60 bg-cyan-950/20 p-2.5 text-xs">
+                    <div className="font-semibold text-cyan-300">
+                      In-Flight Kite Orders Awaiting Fill / 15:40 Sync ({data.submitted_orders?.length})
+                    </div>
+                    <div className="mt-1 space-y-1">
+                      {(data.submitted_orders ?? []).map((so) => (
+                        <div key={so.order_id} className="text-[11px] text-slate-300">
+                          {so.kind} <b>{so.symbol}</b> · {so.accounted_qty ?? 0}/{so.req_qty} filled @ limit ₹{so.limit_px.toFixed(2)} [{so.order_id}]
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {data.closed_trades.length === 0 ? (
+                  <div className="text-xs text-slate-400">No closed CNC stock trades yet.</div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                        <tr>
+                          <th className="py-1.5 pr-2">Stock</th>
+                          <th className="py-1.5 pr-2">Entry → Exit</th>
+                          <th className="py-1.5 pr-2 text-right">P&amp;L</th>
+                          <th className="py-1.5">Reason</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {[...data.closed_trades].reverse().slice(0, 15).map((t, i) => (
+                          <tr key={`${t.symbol}-${t.exit_date}-${i}`}>
+                            <td className="py-1.5 pr-2 font-semibold text-slate-100">{t.symbol}</td>
+                            <td className="py-1.5 pr-2 tabular-nums text-slate-300">
+                              ₹{t.entry_px.toFixed(1)} → ₹{t.exit_px.toFixed(1)} ({t.qty})
+                            </td>
+                            <td className={`py-1.5 pr-2 text-right font-bold tabular-nums ${t.pnl_rs >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {fmtInr(t.pnl_rs, true)} ({fmtPct(t.pnl_pct)})
+                            </td>
+                            <td className="py-1.5 text-[11px] text-slate-400">{t.reason}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </section>
+          )}
         </>
       )}
     </div>

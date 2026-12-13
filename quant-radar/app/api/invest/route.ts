@@ -8,8 +8,10 @@ export async function GET(req: NextRequest) {
   const denied = await requireApiSession(req);
   if (denied) return denied;
 
+  const forceFresh = req.nextUrl.searchParams.get("fresh") === "1";
+
   try {
-    const data = await getInvestSnapshotCached();
+    const data = await getInvestSnapshotCached(forceFresh);
     if (!data) {
       return NextResponse.json(
         { error: "No Invest AI snapshot published yet" },
@@ -18,7 +20,9 @@ export async function GET(req: NextRequest) {
     }
     return NextResponse.json(data, {
       headers: {
-        "Cache-Control": "private, max-age=300, stale-while-revalidate=600",
+        "Cache-Control": forceFresh
+          ? "private, no-store"
+          : "private, max-age=60, stale-while-revalidate=240",
         Vary: "Cookie",
       },
     });

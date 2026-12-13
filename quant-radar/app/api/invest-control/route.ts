@@ -16,6 +16,7 @@ const ALLOWED_ACTIONS = new Set([
   "SET_KITE_REQUEST_TOKEN",
   "SET_CAPITAL_BUDGET",
   "SET_MF_BUDGET",
+  "SET_INTRADAY_RESERVE",
   "TOGGLE_MF_AUTO",
   "TOGGLE_TREASURY",
 ]);
@@ -44,6 +45,9 @@ export async function POST(req: NextRequest) {
     }
     if (action === "SET_MF_BUDGET" && (!Number.isFinite(amountRs) || (amountRs ?? 0) < 25000 || (amountRs ?? 0) > 50000000)) {
       return NextResponse.json({ error: "MF budget must be between ₹25,000 and ₹5,00,00,000" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+    if (action === "SET_INTRADAY_RESERVE" && (!Number.isFinite(amountRs) || (amountRs ?? -1) < 0 || (amountRs ?? 0) > 50000000)) {
+      return NextResponse.json({ error: "Intraday reserve floor must be between ₹0 and ₹5,00,00,000" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
 
     const signalsUrl = process.env.PANTHER_SIGNALS_URL;

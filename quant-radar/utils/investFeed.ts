@@ -124,12 +124,63 @@ export async function fetchLatestInvestSnapshot(): Promise<Record<string, unknow
   return null;
 }
 
-export async function getInvestSnapshotCached(): Promise<Record<string, unknown> | null> {
+let lastFreshAt = 0;
+let lastFreshJson = "";
+let inflightFresh: Promise<string> | null = null;
+const FRESH_COOLDOWN_MS = 5_000;
+
+export async function getInvestSnapshotCached(forceFresh = false): Promise<Record<string, unknown> | null> {
+  if (forceFresh) {
+    const now = Date.now();
+    if (lastFreshJson && now - lastFreshAt < FRESH_COOLDOWN_MS) {
+      try {
+        return JSON.parse(lastFreshJson) as Record<string, unknown>;
+      } catch {
+        // fall through
+      }
+    }
+    if (!inflightFresh) {
+      inflightFresh = (async () => {
+        const fresh = await fetchLatestInvestSnapshot();
+        const s = fresh ? JSON.stringify(fresh) : "";
+        if (s) {
+          lastFreshJson = s;
+          lastFreshAt = Date.now();
+        }
+        return s;
+      })().finally(() => {
+        inflightFresh = null;
+      });
+    }
+    const rawFresh = await inflightFresh;
+    if (!rawFresh) return null;
+    try {
+      return JSON.parse(rawFresh) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  }
+
   const raw = await snapCache("invest_latest", INVEST_CACHE_TTL_MS, async () => {
+    if (lastFreshJson && Date.now() - lastFreshAt < INVEST_CACHE_TTL_MS) {
+      return lastFreshJson;
+    }
     const fresh = await fetchLatestInvestSnapshot();
-    return fresh ? JSON.stringify(fresh) : "";
+    const s = fresh ? JSON.stringify(fresh) : "";
+    if (s) {
+      lastFreshJson = s;
+      lastFreshAt = Date.now();
+    }
+    return s;
   });
   if (!raw) return null;
+  if (lastFreshAt > 0 && lastFreshJson && lastFreshJson !== raw && Date.now() - lastFreshAt < INVEST_CACHE_TTL_MS) {
+    try {
+      return JSON.parse(lastFreshJson) as Record<string, unknown>;
+    } catch {
+      // fall through
+    }
+  }
   try {
     return JSON.parse(raw) as Record<string, unknown>;
   } catch {
