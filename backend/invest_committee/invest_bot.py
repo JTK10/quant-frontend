@@ -460,6 +460,8 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
         lo10_prev = min(lo[-11:-1])
         tight10 = (hi10_prev / lo10_prev - 1.0) if lo10_prev > 0 else 1.0
         pct_52w = (c_now / high_252 - 1.0) * 100.0
+        prev_all_hi = max(hi[:-1]) if n >= 220 else high_252
+        broke_ath = c_now >= prev_all_hi
 
         sma200_prev = sum(cl[-201:-1]) / 200.0 if n >= 201 else sma200
         below_200_2d = (cl[-1] < sma200) and (cl[-2] < sma200_prev)
@@ -487,6 +489,7 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
             "clv": round(clv, 2),
             "tight10_pct": round(tight10 * 100.0, 2),
             "broke_hi10": c_now > hi10_prev,
+            "broke_ath": broke_ath,
         }
 
     cur = conn.execute(
@@ -535,8 +538,8 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
     for sym, kind, side, client, val_cr, bdate in bb_rows:
         bb_by_sym.setdefault(sym, []).append(f"{kind} {side} ₹{val_cr:.1f}Cr ({bdate})")
 
-    # Build S3 Core, S4 52W-RS, S2 Inst Block lists
-    s3_list, s4_list, s2_list = [], [], []
+    # Build S3 Core, KEY59 ATH Breakout, S4 52W-RS, S2 Inst Block lists
+    s3_list, ath_list, s4_list, s2_list = [], [], [], []
     for f in t500_feats:
         if f["adtv20_cr"] < 15.0:
             continue
@@ -553,6 +556,10 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
         ):
             f["s3_score"] = round(f["ret252_pct"] / max(10.0, f["vol60_pct_ann"]), 3)
             s3_list.append(f)
+
+        # KEY59 ATH: Market Lens Multi-Year / ATH Breakout (+16.2% CAGR, Sharpe 0.96 with Regime ON)
+        if f["broke_ath"] and f["close"] > f["sma200"] and f["sma200_up"]:
+            ath_list.append(f)
 
         # S4 Growth: 52W High Tight-Base RS
         if (
@@ -579,6 +586,7 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
             s2_list.append(f)
 
     s3_list.sort(key=lambda x: x["s3_score"], reverse=True)
+    ath_list.sort(key=lambda x: x["deliv_mult"], reverse=True)
     s4_list.sort(key=lambda x: x["ret126_pct"], reverse=True)
     s2_list.sort(key=lambda x: x["trade_mult"] * x["deliv_mult"], reverse=True)
 
@@ -589,8 +597,9 @@ def run_quant_scan(conn: sqlite3.Connection) -> dict[str, Any]:
         "nifty_above_200": nifty_above_200,
         "regime_bull": regime_bull,
         "s3_core": s3_list[:20],
-        "s4_growth": s4_list[:20],
-        "s2_block": s2_list[:20],
+        "ath_growth": ath_list[:15],
+        "s4_growth": s4_list[:15],
+        "s2_block": s2_list[:15],
         "all_features": features,
     }
 
@@ -621,7 +630,8 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
         b = http_get_bytes(url, timeout=12)
         if b:
             text = b.decode("utf-8", "ignore")
-            if suffix == "/consolidated/" and 'id="quarters"' not in text:
+            # Keep consolidated whenever it has top ratios (even if standalone link also exists)
+            if suffix == "/consolidated/" and 'id="top-ratios"' not in text:
                 continue
             raw = text
             used_url = url
@@ -658,7 +668,7 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
         if not m:
             return out
         for tr in re.findall(r"<tr[^>]*>(.*?)</tr>", m.group(0), re.S):
-            cells = [re.sub(r"\s+", " ", re.sub(r"<.*?>", "", c)).strip() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.S)]
+            cells = [re.sub(r"\s+", " ", re.sub(r"<.*?>", "", c, flags=re.S)).strip() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", tr, re.S)]
             if len(cells) >= 2:
                 lbl = cells[0].replace("+", "").strip()
                 if lbl and lbl not in out:
@@ -667,6 +677,8 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
 
     q_rows = sec_rows("quarters")
     bs_rows = sec_rows("balance-sheet")
+    cf_rows = sec_rows("cash-flow")
+    pl_rows = sec_rows("profit-loss")
     sh_rows = sec_rows("shareholding")
 
     opm_chg, q_pat_yoy = None, None
@@ -680,10 +692,44 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
             if len(nums) >= 5 and nums[-1] is not None and nums[-5] is not None and nums[-5] > 0:
                 q_pat_yoy = round((nums[-1] / nums[-5] - 1.0) * 100.0, 1)
 
-    eq_cap = _pnum(bs_rows.get("Equity Capital", [None])[-1])
-    reserves = _pnum(bs_rows.get("Reserves", [None])[-1])
-    borr = _pnum(bs_rows.get("Borrowings", [None])[-1])
+    # Operating Cash Flow / Net Profit quality ratio (CFO / PAT)
+    cfo_pat_ratio = None
+    cfo_latest, pat_annual = None, None
+    for k, vals in cf_rows.items():
+        if "operating activity" in k.lower():
+            nums = [_pnum(v) for v in vals if _pnum(v) is not None]
+            if nums:
+                cfo_latest = nums[-1]
+            break
+    for k, vals in pl_rows.items():
+        if k.lower().startswith("net profit"):
+            nums = [_pnum(v) for v in vals if _pnum(v) is not None]
+            # Use last full FY (second-to-last if TTM is last)
+            if len(nums) >= 2:
+                pat_annual = nums[-2]
+            elif nums:
+                pat_annual = nums[-1]
+            break
+    if cfo_latest is not None and pat_annual is not None and pat_annual > 0:
+        cfo_pat_ratio = round(cfo_latest / pat_annual, 2)
+
+    # Robust Balance Sheet Debt / Equity (matches Borrowings even with button markup)
+    def bs_latest(prefix: str) -> float | None:
+        for k, vals in bs_rows.items():
+            if k.lower().startswith(prefix) and vals:
+                return _pnum(vals[-1])
+        return None
+
+    eq_cap = bs_latest("equity capital")
+    reserves = bs_latest("reserves")
+    borr = bs_latest("borrowings")
     de_ratio = round(borr / (eq_cap + reserves), 2) if (eq_cap is not None and reserves is not None and borr is not None and (eq_cap + reserves) > 0) else None
+
+    # Promoter Pledge detection from Screener pros/cons or shareholding text
+    pledge_pct = 0.0
+    pm = re.search(r"Promoters?\s+have\s+pledged\s+([\d.]+)%", raw, re.I)
+    if pm:
+        pledge_pct = float(pm.group(1))
 
     def sh_delta(prefix: str):
         for k, vals in sh_rows.items():
@@ -762,8 +808,22 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
             score += 7
         elif de_ratio <= 1.0:
             score += 4
+            flags.append(f"Mod Debt {de_ratio:.2f}")
         else:
             red.append(f"High D/E {de_ratio:.2f}")
+    if not is_fin and cfo_pat_ratio is not None:
+        if cfo_pat_ratio >= 0.80:
+            score += 4
+            flags.append(f"CFO/PAT {cfo_pat_ratio:.1f}x")
+        elif cfo_pat_ratio < 0.40:
+            red.append(f"Weak CFO/PAT {cfo_pat_ratio:.1f}x")
+    if pledge_pct >= 25.0:
+        red.append(f"Heavy Pledge {pledge_pct:.0f}%")
+    elif pledge_pct >= 10.0:
+        red.append(f"Pledge {pledge_pct:.0f}%")
+    # Earnings growth consistency: penalize if 3Y profit CAGR is negative despite TTM bounce
+    if profit_3y is not None and profit_3y < 0:
+        red.append(f"3Y PAT {profit_3y:.0f}%")
     if inst_chg is not None:
         if inst_chg >= 1.0:
             score += 6
@@ -820,6 +880,9 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
         "q_pat_yoy": q_pat_yoy,
         "opm_chg": opm_chg,
         "de_ratio": de_ratio,
+        "cfo_pat_ratio": cfo_pat_ratio,
+        "pledge_pct": pledge_pct,
+        "profit_3y": profit_3y,
         "prom_pct": prom_pct,
         "inst_pct": inst_pct,
         "inst_chg": inst_chg,
@@ -837,8 +900,47 @@ def get_fundamentals(conn: sqlite3.Connection, symbol: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Agents 3, 4 & 6: Optional Gemini AI Bull/Bear/CIO Committee
+# Agents 3, 4 & 6: True 3-Step Gemini Multi-Agent Debate + Live India News RSS
 # ---------------------------------------------------------------------------
+def fetch_live_news_headlines(symbol: str, limit: int = 5) -> list[str]:
+    """Free live India financial news headlines via Google News RSS (zero API quota)."""
+    q = urllib.parse.quote(f"{symbol} NSE stock results OR order OR expansion")
+    url = f"https://news.google.com/rss/search?q={q}&hl=en-IN&gl=IN&ceid=IN:en"
+    raw = http_get_bytes(url, timeout=8)
+    if not raw:
+        return []
+    text = raw.decode("utf-8", "ignore")
+    titles = re.findall(r"<item>.*?<title>(?:<!\[CDATA\[)?(.*?)(?:\]\]>)?</title>.*?<pubDate>(.*?)</pubDate>", text, re.S)
+    out = []
+    for t, pub in titles[:limit]:
+        clean_t = html_lib.unescape(re.sub(r"<.*?>", "", t)).strip()
+        short_d = " ".join(pub.split()[:4]) if pub else ""
+        if clean_t:
+            out.append(f"[{short_d}] {clean_t}")
+    return out
+
+
+def _gemini_call(api_key: str, prompt: str, json_mode: bool = False) -> str:
+    model = os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
+    gen_cfg: dict[str, Any] = {"temperature": 0.25}
+    if json_mode:
+        gen_cfg["responseMimeType"] = "application/json"
+    payload = json.dumps({"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg}).encode("utf-8")
+    for attempt in range(3):
+        try:
+            req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=25) as r:
+                body = json.loads(r.read().decode("utf-8", "ignore"))
+            return str(body["candidates"][0]["content"]["parts"][0]["text"]).strip()
+        except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503) and attempt < 2:
+                time.sleep(4.5 * (attempt + 1))
+                continue
+            raise
+    raise RuntimeError("Gemini retries exhausted")
+
+
 def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dict[str, Any]:
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -847,6 +949,8 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
             "confidence": int(candidate["fund_score"]),
             "bull": "Passed backtested quant sleeve + Screener fundamental audit (AI Bull/Bear debate activates once GEMINI_API_KEY is set).",
             "bear": "Verify latest quarterly concall & promoter pledge before scaling.",
+            "key_catalyst": "",
+            "invalidation": "20% trailing stop or 2-day close below 200-DMA",
             "ai_active": False,
         }
 
@@ -855,39 +959,61 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
     if row and (dt.date.today() - dt.date.fromisoformat(row[0])).days <= AI_CACHE_DAYS:
         return json.loads(row[1])
 
-    prompt = (
-        f"You are an institutional Indian Equity Investment Committee (Bull Researcher, Adversarial Bear Researcher, and CIO) "
-        f"reviewing NSE stock {sym} ({candidate.get('sector')} / {candidate.get('industry')}).\n"
-        f"Verified Quant + Fundamental Metrics:\n"
-        f"- Sleeve: {candidate.get('sleeve')} | Close: ₹{candidate.get('close')} (52W {candidate.get('pct_from_52w')}%)\n"
-        f"- 6M/12M Return: {candidate.get('ret126_pct')}% / {candidate.get('ret252_pct')}% | 20d Avg Delivery: {candidate.get('avg_deliv_pct20')}%\n"
-        f"- Fundamental Grade: {candidate.get('grade')} ({candidate.get('fund_score')}/100) | ROCE: {candidate.get('roce')}% | ROE: {candidate.get('roe')}%\n"
-        f"- TTM Sales/PAT Growth: {candidate.get('sales_ttm')}% / {candidate.get('profit_ttm')}% | Q-PAT YoY: {candidate.get('q_pat_yoy')}% | P/E: {candidate.get('pe')} | PEG: {candidate.get('peg')} | D/E: {candidate.get('de_ratio')}\n"
-        f"- Bulk/Block Deals (5d): {candidate.get('bulk_block') or 'None'}\n\n"
-        f"Return STRICT JSON ONLY with keys: "
-        f'{"verdict": "STRONG_BUY"|"WATCH"|"PASS", "confidence": 0-100, "bull": "2 concise sentences on multi-quarter catalyst & moat", "bear": "2 concise sentences on sharpest forensic/cyclical/valuation risk"}.'
+    headlines = fetch_live_news_headlines(sym, limit=5)
+    news_block = "\n".join(f"  - {h}" for h in headlines) if headlines else "  - No recent headlines found."
+    facts = (
+        f"Stock: NSE:{sym} ({candidate.get('sector')} / {candidate.get('industry')})\n"
+        f"Quant Sleeve: {candidate.get('sleeve')} | Close: ₹{candidate.get('close')} (52W {candidate.get('pct_from_52w')}%)\n"
+        f"6M / 12M Return: {candidate.get('ret126_pct')}% / {candidate.get('ret252_pct')}% | 20d Avg Delivery: {candidate.get('avg_deliv_pct20')}% | Vol60: {candidate.get('vol60_pct_ann')}%\n"
+        f"Screener Grade: {candidate.get('grade')} ({candidate.get('fund_score')}/100) | ROCE: {candidate.get('roce')}% | ROE: {candidate.get('roe')}%\n"
+        f"TTM Sales / PAT Growth: {candidate.get('sales_ttm')}% / {candidate.get('profit_ttm')}% | Q-PAT YoY: {candidate.get('q_pat_yoy')}% | OPM YoY: {candidate.get('opm_chg')}%\n"
+        f"P/E: {candidate.get('pe')} | PEG: {candidate.get('peg')} | D/E: {candidate.get('de_ratio')} | FII+DII: {candidate.get('inst_pct')}% (chg {candidate.get('inst_chg')}%)\n"
+        f"Bulk/Block Deals (5d): {candidate.get('bulk_block') or 'None'}\n"
+        f"Recent India News Headlines:\n{news_block}"
     )
-    model = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(api_key)}"
-    payload = json.dumps({
-        "contents": [{"parts": [{"text": prompt}]}],
-        "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
-    }).encode("utf-8")
+
     try:
-        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
-        with urllib.request.urlopen(req, timeout=20) as r:
-            body = json.loads(r.read().decode("utf-8", "ignore"))
-        text = body["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
+        # Agent 3: Bull & Catalyst Researcher
+        bull_prompt = (
+            "You are Agent 3 (Bull & Catalyst Researcher) on an Indian Equity Investment Committee. "
+            "Based ONLY on the verified numbers and headlines below (do not invent numbers), write 2 crisp sentences explaining "
+            "the multi-quarter compounding thesis and why institutional money is accumulating now.\n\n" + facts
+        )
+        bull_text = _gemini_call(api_key, bull_prompt, json_mode=False)
+        time.sleep(0.8)
+
+        # Agent 4: Adversarial Bear / Forensic Auditor (reads Bull case & tries to kill it)
+        bear_prompt = (
+            "You are Agent 4 (Adversarial Bear & Forensic Risk Auditor). Your job is to CHALLENGE the Bull thesis and find the "
+            "sharpest valuation, cyclical margin-peak, sector, regulatory, or governance risk that could cause a >20% drawdown. "
+            "Write 2 crisp sentences (do not invent numbers).\n\n"
+            f"{facts}\n\nAgent 3 Bull Thesis:\n{bull_text}"
+        )
+        bear_text = _gemini_call(api_key, bear_prompt, json_mode=False)
+        time.sleep(0.8)
+
+        # Agent 6: Chief Investment Officer (CIO) Synthesizer
+        cio_prompt = (
+            "You are Agent 6 (Chief Investment Officer) managing a ₹2L long-term Indian equity portfolio (max 10 stocks, 1-3 yr horizon). "
+            "Weigh the verified metrics, Agent 3 Bull Thesis, and Agent 4 Bear Risk. Return STRICT JSON ONLY with keys:\n"
+            '{"verdict": "STRONG_BUY"|"WATCH"|"PASS", "confidence": 0-100, "key_catalyst": "1 short line", "invalidation": "1 short line"}\n\n'
+            f"{facts}\n\nBull:\n{bull_text}\n\nBear:\n{bear_text}"
+        )
+        cio_raw = _gemini_call(api_key, cio_prompt, json_mode=True)
+        cio = json.loads(cio_raw)
         out = {
-            "verdict": str(parsed.get("verdict", "WATCH")).upper(),
-            "confidence": int(parsed.get("confidence", candidate["fund_score"])),
-            "bull": str(parsed.get("bull", ""))[:360],
-            "bear": str(parsed.get("bear", ""))[:360],
+            "verdict": str(cio.get("verdict", "WATCH")).upper(),
+            "confidence": int(cio.get("confidence", candidate["fund_score"])),
+            "bull": bull_text[:420],
+            "bear": bear_text[:420],
+            "key_catalyst": str(cio.get("key_catalyst", ""))[:180],
+            "invalidation": str(cio.get("invalidation", ""))[:180],
+            "headlines": headlines[:3],
             "ai_active": True,
         }
         conn.execute("INSERT OR REPLACE INTO ai_cache VALUES (?,?,?)", (sym, dt.date.today().isoformat(), json.dumps(out)))
         conn.commit()
+        time.sleep(0.8)
         return out
     except Exception as e:
         return {
@@ -895,6 +1021,8 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
             "confidence": int(candidate["fund_score"]),
             "bull": "Quant+Fundamental passed.",
             "bear": f"AI committee unavailable ({str(e)[:80]}).",
+            "key_catalyst": "",
+            "invalidation": "20% trailing stop or 2-day close < 200-DMA",
             "ai_active": False,
         }
 
@@ -1123,7 +1251,7 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
 
     # Combine candidate pool from winning sleeves & audit fundamentals
     cand_map: dict[str, dict[str, Any]] = {}
-    for tag, lst in [("S3 Core", q["s3_core"]), ("S4 52W-RS", q["s4_growth"]), ("S2 Block", q["s2_block"])]:
+    for tag, lst in [("S3 Core", q["s3_core"]), ("KEY59 ATH", q["ath_growth"]), ("S4 52W-RS", q["s4_growth"]), ("S2 Block", q["s2_block"])]:
         for f in lst:
             sym = f["symbol"]
             if sym not in cand_map:
@@ -1183,7 +1311,23 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
                 continue
             if (not is_core) and growth_held >= GROWTH_SLOTS:
                 continue
-            if state["cash_rs"] < slot_rs * 0.5:
+            # Valuation-Based Position Sizing (Astra discipline):
+            # - Full Slot (100%): Strong verdict + reasonable valuation (PE <= 42 or PEG <= 1.1) + low debt
+            # - Staggered Slot (65%): Demanding valuation (PE 42-65) or moderate debt (D/E 0.6-1.0)
+            # - Satellite Slot (40%): WATCH verdict, rich PE > 65, or higher risk
+            pe_val = c.get("pe")
+            peg_val = c.get("peg")
+            de_val = c.get("de_ratio")
+            verd = str(c.get("verdict") or "")
+            if verd == "WATCH" or (pe_val is not None and pe_val > 65) or (not c.get("is_financial") and de_val is not None and de_val > 0.85):
+                size_mult, tier_lbl = 0.40, "SATELLITE 40%"
+            elif (pe_val is not None and pe_val > 42) or (c.get("fund_score", 0) < 75) or (not c.get("is_financial") and de_val is not None and de_val > 0.50):
+                size_mult, tier_lbl = 0.65, "STAGGERED 65%"
+            else:
+                size_mult, tier_lbl = 1.00, "FULL 100%"
+
+            sized_rs = min(MAX_ORDER_RS, round(slot_rs * size_mult, 0))
+            if state["cash_rs"] < sized_rs or sized_rs < c["close"]:
                 continue
 
             planned_buys.append({
@@ -1196,9 +1340,10 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
                 "grade": c["grade"],
                 "fund_score": c["fund_score"],
                 "signal_close": c["close"],
-                "target_rs": slot_rs,
-                "est_qty": max(1, int(slot_rs // c["close"])),
-                "reason": f"{c['sleeve']} · {c['grade']} ({c['fund_score']:.0f}) · {c.get('verdict')}",
+                "target_rs": sized_rs,
+                "size_tier": tier_lbl,
+                "est_qty": max(1, int(sized_rs // c["close"])),
+                "reason": f"{c['sleeve']} · {c['grade']} ({c['fund_score']:.0f}) · {verd} · {tier_lbl}",
                 "status": "QUEUED",
             })
             sector_counts[sec] = sector_counts.get(sec, 0) + 1
@@ -1288,6 +1433,9 @@ def get_kite_client() -> KiteCNCClient | None:
 
 
 def phase_exec() -> None:
+    if now_ist().weekday() >= 5:
+        print("09:25 exec: weekend guard — skipping.", flush=True)
+        return
     state = load_state()
     poll_ords_commands(state)
     queued = [o for o in state.get("pending_orders", []) if o.get("status") == "QUEUED"]

@@ -176,7 +176,7 @@ export default function InvestClient({
   const shortlist = (data?.shortlist ?? []).filter((c) => {
     if (filter === "ELITE") return c.grade === "A+" || c.grade === "A";
     if (filter === "CORE") return c.sleeve.includes("S3");
-    if (filter === "GROWTH") return c.sleeve.includes("S4") || c.sleeve.includes("S2");
+    if (filter === "GROWTH") return c.sleeve.includes("KEY59") || c.sleeve.includes("S4") || c.sleeve.includes("S2");
     return true;
   });
 
@@ -461,7 +461,7 @@ export default function InvestClient({
                     onClick={() => setFilter(k)}
                     className={`rounded-md border px-2.5 py-1 text-[11px] font-medium ${filter === k ? "border-cyan-500 bg-cyan-950/50 text-cyan-200" : "border-slate-800 bg-slate-900 text-slate-400 hover:text-slate-200"}`}
                   >
-                    {k === "ELITE" ? "A+ & A Picks" : k === "CORE" ? "S3 Core" : k === "GROWTH" ? "S4 / S2 Growth" : "All"}
+                    {k === "ELITE" ? "A+ & A Picks" : k === "CORE" ? "S3 Core" : k === "GROWTH" ? "KEY59 / S4 / S2 Growth" : "All"}
                   </button>
                 ))}
               </div>

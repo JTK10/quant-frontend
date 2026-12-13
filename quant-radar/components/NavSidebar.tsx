@@ -119,28 +119,27 @@ const NAV_ITEMS: any[] = [
   { href: "/h29-signals", icon: Radar, label: "H29 Signals", color: "#34d399", rgb: "52,211,153" },
   { href: "/r29-signals", icon: Flame, label: "R29 Signals", color: "#f59e0b", rgb: "245,158,11" },
   { href: "/h29-swing", icon: TrendingUp, label: "H29 Swing", color: "#10b981", rgb: "16,185,129" },
-  // -- Parked 2026-12-13 pending updates; re-enable when ready to redeploy --
-  // { href: "/invest", icon: Brain, label: "Invest AI", color: "#38bdf8", rgb: "56,189,248" },
-// Hidden from navigation at user request (2026-11-01). Routes and services remain available.
-// { href: "/pallas", icon: Cat, label: "Pallas", color: "#5ad9ee", rgb: "90,217,238" },
-// { href: "/irbis", icon: Radar, label: "Irbis", color: "#5ee4c0", rgb: "94,228,192" },
-// { href: "/lupus", icon: Radar, label: "Lupus", color: "#e7ba71", rgb: "231,186,113" },
-// { href: "/caracal", icon: CaracalIcon, label: "Caracal", color: "#f59e0b", rgb: "245,158,11" },
-// { href: "/ocelot", icon: Activity, label: "Ocelot", color: "#f97316", rgb: "249,115,22" },
-// -- Dropped from the nav 2026-09-08 (RK). The PAGES and their publishers are
-// untouched -- /afac, /serval and /margay still render and still receive data,
-// they just are not linked from here any more. Unlike the 2026-08-05 RFAC and
-// Smart List retirement noted above, this is not a payload decision: the route
-// pushes ?sources= upstream as :src, so a source nobody opens costs nothing.
-// Restore by uncommenting; the icons are still imported.
-// { href: "/afac", icon: Target, label: "AFAC", color: "#fce205", rgb: "252,226,5" },
-// { href: "/serval", icon: Cat, label: "Serval", color: "#ec4899", rgb: "236,72,153" },
-// -- Removed 2026-08-23: TradingView embeds cannot show NSE symbols. Indian
-// exchange symbols are blocked in widgets by the NSE Data Sharing & Usage
-// Policy, so every pane rendered "this symbol is only available on
-// TradingView". The tickers were correct -- the embed is what is disallowed.
-// Restore this when the panes render our own bars instead. --
-// { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
+  { href: "/invest", icon: Brain, label: "Invest AI", color: "#38bdf8", rgb: "56,189,248" },
+  // Hidden from navigation at user request (2026-11-01). Routes and services remain available.
+  // { href: "/pallas", icon: Cat, label: "Pallas", color: "#5ad9ee", rgb: "90,217,238" },
+  // { href: "/irbis", icon: Radar, label: "Irbis", color: "#5ee4c0", rgb: "94,228,192" },
+  // { href: "/lupus", icon: Radar, label: "Lupus", color: "#e7ba71", rgb: "231,186,113" },
+  // { href: "/caracal", icon: CaracalIcon, label: "Caracal", color: "#f59e0b", rgb: "245,158,11" },
+  // { href: "/ocelot", icon: Activity, label: "Ocelot", color: "#f97316", rgb: "249,115,22" },
+  // -- Dropped from the nav 2026-09-08 (RK). The PAGES and their publishers are
+  // untouched -- /afac, /serval and /margay still render and still receive data,
+  // they just are not linked from here any more. Unlike the 2026-08-05 RFAC and
+  // Smart List retirement noted above, this is not a payload decision: the route
+  // pushes ?sources= upstream as :src, so a source nobody opens costs nothing.
+  // Restore by uncommenting; the icons are still imported.
+  // { href: "/afac", icon: Target, label: "AFAC", color: "#fce205", rgb: "252,226,5" },
+  // { href: "/serval", icon: Cat, label: "Serval", color: "#ec4899", rgb: "236,72,153" },
+  // -- Removed 2026-08-23: TradingView embeds cannot show NSE symbols. Indian
+  // exchange symbols are blocked in widgets by the NSE Data Sharing & Usage
+  // Policy, so every pane rendered "this symbol is only available on
+  // TradingView". The tickers were correct -- the embed is what is disallowed.
+  // Restore this when the panes render our own bars instead. --
+  // { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
 ];
 
 // -- Hidden 2026-07: Panther-live and Elephant (panther-rank) engines retired on
@@ -156,12 +155,12 @@ const NAV_ITEMS: any[] = [
 // { href: "/sniper-signal", icon: Crosshair, label: "Sniper Signal", color: "#ff00e6", rgb: "255,0,230" },
 // { href: "/rvol-pulse", icon: TrendingUp, label: "Intraday Pulse", color: "#14b8a6", rgb: "20,184,166" },
 // { href: "/sector", icon: BarChart2, label: "Sector Flow", color: "#fce205", rgb: "252,226,5" },
-  
-  // -- Temporarily Hidden Pages --
-  // { href: "/ai", icon: Brain, label: "AI Analysis", color: "#a855f7" },
-  // { href: "/pulse", icon: Zap, label: "Signal Pulse", color: "#00e89a" },
-  // { href: "/master-list", icon: Target, label: "Master List", color: "#eab308" },
-  // { href: "/ob-signal", icon: Target, label: "OB Radar", color: "#eab308" },
+
+// -- Temporarily Hidden Pages --
+// { href: "/ai", icon: Brain, label: "AI Analysis", color: "#a855f7" },
+// { href: "/pulse", icon: Zap, label: "Signal Pulse", color: "#00e89a" },
+// { href: "/master-list", icon: Target, label: "Master List", color: "#eab308" },
+// { href: "/ob-signal", icon: Target, label: "OB Radar", color: "#eab308" },
 
 function LiveClock() {
   const [time, setTime] = useState("--:--:--");
@@ -218,29 +217,29 @@ function LiveClock() {
   );
 }
 
-export default function NavSidebar({hidden=false}:{hidden?:boolean}) {
+export default function NavSidebar({ hidden = false }: { hidden?: boolean }) {
   const pathname = usePathname();
 
   return (
     <aside
       id="main-navigation"
-      aria-hidden={hidden||undefined}
+      aria-hidden={hidden || undefined}
       data-rusty-navigation={pathname === "/rusty" ? "true" : undefined}
       className="w-full border-b px-3 py-3 lg:sticky lg:top-0 lg:flex lg:h-screen lg:w-56 lg:flex-col lg:border-b-0 lg:border-r lg:px-3 lg:py-4"
       style={{
-        display:hidden?"none":undefined,
+        display: hidden ? "none" : undefined,
         background: "linear-gradient(180deg, #11131a 0%, #080a0f 100%)",
         borderRight: "1px solid rgba(0, 240, 255, 0.1)",
       }}
     >
       <div className="mb-4 flex items-center justify-between gap-3 lg:block px-2 mt-2">
         <Link href="/" className="flex items-center gap-3.5 group">
-          
+
           {/* Bull/Bear Separated JT Logo */}
           <div className="relative flex h-11 w-11 items-center justify-center transition-transform duration-500 group-hover:scale-105">
             {/* Background ambient glow */}
             <div className="absolute inset-0 rounded-full bg-[rgba(255,255,255,0.02)] blur-md group-hover:bg-[rgba(255,255,255,0.05)] transition-colors duration-500"></div>
-            
+
             <svg width="100%" height="100%" viewBox="0 0 24 24" fill="none" className="relative z-10 overflow-visible">
               {/* Subtle Horizontal Chart Grid */}
               <path d="M1 5h22 M1 10h22 M1 15h22 M1 20h22" stroke="rgba(255,255,255,0.05)" strokeWidth="0.5" strokeDasharray="1 2" />
@@ -310,7 +309,7 @@ export default function NavSidebar({hidden=false}:{hidden?:boolean}) {
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-xs font-semibold transition-all duration-300" style={{ 
+                  <div className="truncate text-xs font-semibold transition-all duration-300" style={{
                     color: active ? "#ffffff" : "var(--color-muted2)",
                     textShadow: active ? "0 0 8px rgba(255,255,255,0.5)" : "none"
                   }}>
