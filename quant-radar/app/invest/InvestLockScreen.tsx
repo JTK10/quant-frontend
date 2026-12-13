@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
 import { Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
 
-export default function InvestLockScreen({ configured }: { configured: boolean }) {
+export default function InvestLockScreen() {
   const router = useRouter();
   const [password, setPassword] = useState("");
   const [show, setShow] = useState(false);
@@ -51,12 +51,6 @@ export default function InvestLockScreen({ configured }: { configured: boolean }
           </div>
         </div>
 
-        {!configured && (
-          <div className="mb-4 rounded-lg border border-amber-800/70 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
-            Set <code>INVEST_VAULT_PASSWORD_HASH</code> in Vercel Environment Variables and redeploy to activate unlock.
-          </div>
-        )}
-
         {error && (
           <div className="mb-4 rounded-lg border border-rose-800 bg-rose-950/50 px-3 py-2 text-xs text-rose-200">
             {error}
@@ -72,7 +66,7 @@ export default function InvestLockScreen({ configured }: { configured: boolean }
               placeholder="Enter Invest AI password"
               autoComplete="current-password"
               autoFocus
-              disabled={!configured || busy}
+              disabled={busy}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 py-2.5 pl-3.5 pr-10 text-sm text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none disabled:opacity-50"
             />
             <button
@@ -88,7 +82,7 @@ export default function InvestLockScreen({ configured }: { configured: boolean }
 
           <button
             type="submit"
-            disabled={!configured || busy || !password}
+            disabled={busy || !password}
             className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-600 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-cyan-500 disabled:opacity-40"
           >
             <ShieldCheck className="h-4 w-4" />

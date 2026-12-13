@@ -8,8 +8,8 @@ export const INVEST_VAULT_COOKIE = "quant_invest_vault";
 export const INVEST_VAULT_SECONDS = 12 * 60 * 60; // 12 hours (plus 1-click Lock button)
 
 export function investVaultHash(): string | null {
-  const h = process.env.INVEST_VAULT_PASSWORD_HASH?.trim();
-  return passwordHashValid(h) ? h : null;
+  const raw = process.env.INVEST_VAULT_PASSWORD_HASH?.trim().replace(/^["']|["']$/g, "").trim().toLowerCase();
+  return passwordHashValid(raw) ? raw : null;
 }
 
 export function investVaultConfigured(): boolean {

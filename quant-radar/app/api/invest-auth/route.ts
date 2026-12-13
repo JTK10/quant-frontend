@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
 
   if (!investVaultConfigured()) {
     return NextResponse.json(
-      { error: "Invest AI password is not configured yet (set INVEST_VAULT_PASSWORD_HASH in Vercel)." },
+      { error: "Invest AI vault is temporarily unavailable. Please try again shortly." },
       { status: 503, headers: { "Cache-Control": "private, no-store" } },
     );
   }
