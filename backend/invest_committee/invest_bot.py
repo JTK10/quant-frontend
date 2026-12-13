@@ -1133,16 +1133,25 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
     tok = get_ords_token()
     if not tok:
         return []
-    today_sig = now_ist().strftime("%Y%m%d")
-    url = f"{endpoint}?src=invest_committee_cmd&sig_date={today_sig}"
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+    # Poll last 4 calendar days so Pause/Skip/Kill clicked over a weekend or Friday night is always honored
+    sig_dates = [(now_ist().date() - dt.timedelta(days=b)).strftime("%Y%m%d") for b in range(3, -1, -1)]
+    today_sig = sig_dates[-1]
     applied = []
+    seen = set(state.get("processed_cmd_ids", []))
     try:
-        with urllib.request.urlopen(req, timeout=12) as r:
-            body = json.loads(r.read().decode("utf-8", "ignore"))
-        items = body.get("items", body) if isinstance(body, dict) else body
-        seen = set(state.get("processed_cmd_ids", []))
-        for raw_it in (items or []):
+        items = []
+        for sd in sig_dates:
+            url = f"{endpoint}?src=invest_committee_cmd&sig_date={sd}"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}"})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    body = json.loads(r.read().decode("utf-8", "ignore"))
+                batch = body.get("items", body) if isinstance(body, dict) else body
+                if batch:
+                    items.extend(batch)
+            except Exception:
+                continue
+        for raw_it in items:
             it = raw_it
             if isinstance(raw_it, dict) and "doc" in raw_it:
                 d = raw_it["doc"]
