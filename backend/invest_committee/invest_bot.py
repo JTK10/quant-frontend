@@ -213,13 +213,30 @@ class KiteCNCClient:
     def get_ltp(self, symbols: list[str]) -> dict[str, float]:
         if not symbols:
             return {}
-        qs = "&".join(f"i={urllib.parse.quote('NSE:' + s)}" for s in symbols)
-        data = self._req("GET", f"/quote/ltp?{qs}").get("data", {})
         out: dict[str, float] = {}
+        try:
+            qs = "&".join(f"i={urllib.parse.quote('NSE:' + s)}" for s in symbols)
+            data = self._req("GET", f"/quote/ltp?{qs}").get("data", {})
+            for s in symbols:
+                row = data.get(f"NSE:{s}")
+                if row and row.get("last_price"):
+                    out[s] = float(row["last_price"])
+        except Exception:
+            # Kite Personal/free plan returns 403 on /quote/ltp; fall back to free Yahoo Finance NSE live LTP
+            pass
         for s in symbols:
-            row = data.get(f"NSE:{s}")
-            if row and row.get("last_price"):
-                out[s] = float(row["last_price"])
+            if s in out:
+                continue
+            try:
+                u = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(s)}.NS?interval=1m&range=1d"
+                req = urllib.request.Request(u, headers=WEB_HDR)
+                with urllib.request.urlopen(req, timeout=8) as r:
+                    meta = json.loads(r.read().decode("utf-8", "ignore"))["chart"]["result"][0]["meta"]
+                px = meta.get("regularMarketPrice")
+                if px and float(px) > 0:
+                    out[s] = float(px)
+            except Exception:
+                continue
         return out
 
     def get_holdings(self) -> list[dict[str, Any]]:
