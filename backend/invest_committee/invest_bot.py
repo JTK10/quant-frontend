@@ -79,10 +79,15 @@ FUND_CACHE_DAYS = 14
 AI_CACHE_DAYS = 7
 
 # Agent 7 (Fund Manager / Treasury) Defaults — strictly ring-fenced inside state["capital_rs"]
-MF_TARGET_PCT = float(os.environ.get("INVEST_MF_TARGET_PCT", "20.0"))
-MF_ISIN = os.environ.get("INVEST_MF_ISIN", "INF879O01027")  # Parag Parikh Flexi Cap - Direct Growth
-MF_NAME = os.environ.get("INVEST_MF_NAME", "Parag Parikh Flexi Cap Direct")
-MF_MAX_TRANCHE_RS = float(os.environ.get("INVEST_MF_MAX_TRANCHE_RS", "20000"))
+# 50% Long-Term 20-Year Direct Mutual Fund Basket (Zerodha Coin) + 50% Active Quant/AI Equity & ETF Treasury
+MF_TARGET_PCT = float(os.environ.get("INVEST_MF_TARGET_PCT", "50.0"))
+MF_BASKET = [
+    {"isin": "INF879O01027", "name": "Parag Parikh Flexi Cap Direct", "weight": 0.40, "min_rs": 1000.0},
+    {"isin": "INF789F01XA0", "name": "UTI Nifty 50 Index Direct", "weight": 0.30, "min_rs": 1000.0},
+    {"isin": "INF247L01916", "name": "Motilal Oswal Midcap 150 Index Direct", "weight": 0.30, "min_rs": 500.0},
+]
+MF_WEEKLY_TRANCHE_RS = float(os.environ.get("INVEST_MF_WEEKLY_TRANCHE_RS", "15000"))
+MF_MIN_GAP_DAYS = int(os.environ.get("INVEST_MF_MIN_GAP_DAYS", "5"))  # systematic weekly STP cadence (2x on dips)
 LIQUID_ETF = os.environ.get("INVEST_LIQUID_ETF", "LIQUIDCASE")
 GOLD_ETF = os.environ.get("INVEST_GOLD_ETF", "GOLDBEES")
 CASH_BUFFER_RS = float(os.environ.get("INVEST_CASH_BUFFER_RS", "5000"))
@@ -1086,16 +1091,31 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
 # ---------------------------------------------------------------------------
 # State, ORDS Publish, Control Polling & Telegram Alerts
 # ---------------------------------------------------------------------------
+def _default_mf_state() -> dict[str, Any]:
+    return {
+        "target_pct": MF_TARGET_PCT,
+        "invested_rs": 0.0,
+        "last_mf_date": None,
+        "funds": [{**f, "invested_rs": 0.0} for f in MF_BASKET],
+        "orders": [],
+    }
+
+
 def load_state() -> dict[str, Any]:
     if STATE_PATH.exists():
         st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
         st.setdefault("treasury_enabled", True)
-        st.setdefault("treasury", {
+        tr = st.setdefault("treasury", {
             "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
             "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
-            "mf": {"isin": MF_ISIN, "name": MF_NAME, "invested_rs": 0.0, "target_pct": MF_TARGET_PCT, "orders": []},
+            "mf": _default_mf_state(),
             "last_sweep_ist": None,
         })
+        mf = tr.setdefault("mf", _default_mf_state())
+        mf["target_pct"] = MF_TARGET_PCT
+        if "funds" not in mf or not mf["funds"]:
+            mf["funds"] = [{**f, "invested_rs": 0.0} for f in MF_BASKET]
+        mf.setdefault("last_mf_date", None)
         return st
     return {
         "mode": "AUTO",  # AUTO | PAPER | PAUSED
@@ -1107,7 +1127,7 @@ def load_state() -> dict[str, Any]:
         "treasury": {
             "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
             "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
-            "mf": {"isin": MF_ISIN, "name": MF_NAME, "invested_rs": 0.0, "target_pct": MF_TARGET_PCT, "orders": []},
+            "mf": _default_mf_state(),
             "last_sweep_ist": None,
         },
         "pending_orders": [],  # [{id, date, side, symbol, sleeve, sector, signal_close, target_rs, reason, status}]
@@ -1770,20 +1790,49 @@ def phase_treasury_post() -> None:
 
     live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
 
-    # 1. Direct Mutual Fund 20% Allocation (Zerodha Coin /mf/orders)
+    # 1. Systematic 50% Long-Term Direct Mutual Fund Basket (20-Year Core: 40% Flexi-Cap / 30% Nifty 50 / 30% Midcap 150)
+    # Rebalance-by-inflow: systematically deploys weekly tranche into whichever fund is furthest below its target weight.
+    # On market breadth dip (<45%), accelerates to 2x tranche size to buy more units at lower NAVs.
+    breadth_pct = 50.0
+    if snap_p.exists():
+        try:
+            breadth_pct = float(json.loads(snap_p.read_text(encoding="utf-8")).get("regime", {}).get("breadth_200_pct", 50.0))
+        except Exception:
+            pass
+
     mf_target_rs = round(float(state["capital_rs"]) * MF_TARGET_PCT / 100.0, 0)
-    mf_gap = mf_target_rs - float(mf.get("invested_rs", 0.0))
-    if mf_gap >= 5000.0 and float(state["cash_rs"]) >= 6000.0:
-        tranche = min(mf_gap, MF_MAX_TRANCHE_RS, float(state["cash_rs"]) - CASH_BUFFER_RS)
-        tranche = math.floor(tranche / 1000.0) * 1000.0  # clean ₹1,000 multiples
-        if tranche >= 1000.0 and (live_bal is None or live_bal >= tranche):
-            oid = kite.place_mf_buy(mf.get("isin", MF_ISIN), tranche, tag="QR_INV_MF") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
-            state["cash_rs"] = round(float(state["cash_rs"]) - tranche, 2)
-            mf["invested_rs"] = round(float(mf.get("invested_rs", 0.0)) + tranche, 2)
-            mf.setdefault("orders", []).append({"date": now_ist().date().isoformat(), "amount_rs": tranche, "order_id": oid})
-            if live_bal is not None:
-                live_bal -= tranche
-            actions.append(f"🏦 Direct MF BUY: {mf.get('name', MF_NAME)} ₹{tranche:,.0f} (Total MF ₹{mf['invested_rs']:,.0f} / ₹{mf_target_rs:,.0f}) [{oid}]")
+    mf_total_inv = sum(float(f.get("invested_rs", 0.0)) for f in mf.get("funds", []))
+    mf["invested_rs"] = round(mf_total_inv, 2)
+    mf_gap = mf_target_rs - mf_total_inv
+
+    last_mf_d = mf.get("last_mf_date")
+    days_since_mf = (now_ist().date() - dt.date.fromisoformat(last_mf_d)).days if last_mf_d else 999
+    dip_boost = 2.0 if breadth_pct < 45.0 else 1.0
+
+    if mf_gap >= 1000.0 and days_since_mf >= MF_MIN_GAP_DAYS and float(state["cash_rs"]) >= 6000.0:
+        # Pick the fund with the largest rupee shortfall vs its target allocation
+        best_fund = None
+        best_shortfall = 0.0
+        for f in mf["funds"]:
+            f_tgt = mf_target_rs * float(f["weight"])
+            sf = f_tgt - float(f.get("invested_rs", 0.0))
+            if sf > best_shortfall:
+                best_shortfall = sf
+                best_fund = f
+        if best_fund and best_shortfall >= float(best_fund.get("min_rs", 1000.0)):
+            tranche_cap = MF_WEEKLY_TRANCHE_RS * dip_boost
+            tranche = min(best_shortfall, tranche_cap, float(state["cash_rs"]) - CASH_BUFFER_RS)
+            tranche = math.floor(tranche / 500.0) * 500.0
+            if tranche >= float(best_fund.get("min_rs", 1000.0)) and (live_bal is None or live_bal >= tranche):
+                oid = kite.place_mf_buy(best_fund["isin"], tranche, tag="QR_INV_MF20Y") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
+                state["cash_rs"] = round(float(state["cash_rs"]) - tranche, 2)
+                best_fund["invested_rs"] = round(float(best_fund.get("invested_rs", 0.0)) + tranche, 2)
+                mf["invested_rs"] = round(sum(float(x.get("invested_rs", 0.0)) for x in mf["funds"]), 2)
+                mf["last_mf_date"] = now_ist().date().isoformat()
+                mf.setdefault("orders", []).append({"date": mf["last_mf_date"], "isin": best_fund["isin"], "name": best_fund["name"], "amount_rs": tranche, "order_id": oid})
+                if live_bal is not None:
+                    live_bal -= tranche
+                actions.append(f"🏦 20Y MF STP{' (2× Dip Boost)' if dip_boost > 1 else ''}: {best_fund['name']} ₹{tranche:,.0f} (Total MF ₹{mf['invested_rs']:,.0f} / ₹{mf_target_rs:,.0f}) [{oid}]")
 
     # 2. Idle Cash Sweep into LIQUIDCASE (Bull: 100% Liquid | Bear: 70% Liquid + 30% GOLDBEES)
     excess = float(state["cash_rs"]) - CASH_BUFFER_RS

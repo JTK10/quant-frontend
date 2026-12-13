@@ -98,7 +98,14 @@ export type InvestSnapshot = {
   treasury?: {
     liquid_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
     gold_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
-    mf?: { isin: string; name: string; invested_rs: number; target_pct: number };
+    mf?: {
+      isin?: string;
+      name?: string;
+      invested_rs: number;
+      target_pct: number;
+      last_mf_date?: string | null;
+      funds?: Array<{ isin: string; name: string; weight: number; invested_rs: number }>;
+    };
     last_sweep_ist?: string | null;
   };
   open_positions: InvestPosition[];
@@ -356,9 +363,9 @@ export default function InvestClient({
           <section className="rounded-xl border border-emerald-900/60 bg-[#0b1220] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; Treasury (Ring-Fenced from Intraday)</h2>
+                <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; 50/50 Wealth Treasury (Ring-Fenced from Intraday)</h2>
                 <p className="text-[11px] text-slate-400">
-                  Strictly manages only your fixed budget ({fmtInr(data.portfolio.capital_rs)}) · 20% Direct MF ({data.treasury?.mf?.name || "Parag Parikh Flexi Cap Direct"}) · Idle cash → {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} (auto-sells at 09:20 IST for stock buys; 30% {data.treasury?.gold_etf?.symbol || "GOLDBEES"} in Bear Regime)
+                  Fixed budget ({fmtInr(data.portfolio.capital_rs)}) → <b>50%</b> 20-Year Direct MF Basket (40% Parag Parikh Flexi · 30% UTI Nifty 50 · 30% Motilal Midcap 150, weekly STP + 2× on dips) · <b>50%</b> Active AI Stocks + {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} / {data.treasury?.gold_etf?.symbol || "GOLDBEES"}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -403,9 +410,9 @@ export default function InvestClient({
                 <div className="mt-0.5 font-bold tabular-nums text-amber-300">{fmtInr(data.portfolio.gold_etf_rs ?? 0)}</div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
-                <div className="text-[10px] uppercase text-slate-400">Direct MF (20% Target)</div>
+                <div className="text-[10px] uppercase text-slate-400">20Y Direct MF (50% Target)</div>
                 <div className="mt-0.5 font-bold tabular-nums text-emerald-300">
-                  {fmtInr(data.portfolio.mf_invested_rs ?? 0)} <span className="text-[10px] font-normal text-slate-400">/ {fmtInr(data.portfolio.mf_target_rs ?? data.portfolio.capital_rs * 0.2)}</span>
+                  {fmtInr(data.portfolio.mf_invested_rs ?? 0)} <span className="text-[10px] font-normal text-slate-400">/ {fmtInr(data.portfolio.mf_target_rs ?? data.portfolio.capital_rs * 0.5)}</span>
                 </div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
