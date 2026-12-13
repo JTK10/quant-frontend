@@ -84,7 +84,9 @@ export type InvestSnapshot = {
     liquid_etf_rs?: number;
     gold_etf_rs?: number;
     mf_invested_rs?: number;
+    mf_budget_rs?: number;
     mf_target_rs?: number;
+    mf_auto_enabled?: boolean;
     total_value_rs: number;
     running_pnl_rs: number;
     realized_pnl_rs: number;
@@ -99,12 +101,35 @@ export type InvestSnapshot = {
     liquid_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
     gold_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
     mf?: {
-      isin?: string;
-      name?: string;
+      budget_rs?: number;
+      auto_enabled?: boolean;
       invested_rs: number;
-      target_pct: number;
       last_mf_date?: string | null;
-      funds?: Array<{ isin: string; name: string; weight: number; invested_rs: number }>;
+      last_monitor_ist?: string | null;
+      intraday_benchmarks?: Record<string, number>;
+      funds?: Array<{
+        isin: string;
+        amfi_code?: number;
+        name: string;
+        category?: string;
+        weight: number;
+        min_rs?: number;
+        invested_rs: number;
+        units?: number;
+        avg_nav?: number;
+        last_buy_date?: string | null;
+        last_nav?: number;
+        last_nav_date?: string | null;
+        dd_52w_pct?: number;
+        vs_sma50_pct?: number;
+        vs_sma200_pct?: number;
+        rsi14?: number;
+        vs_cost_pct?: number | null;
+        opportunity_score?: number;
+        recommended_tranche_rs?: number;
+        action_label?: string;
+        rationale?: string;
+      }>;
     };
     last_sweep_ist?: string | null;
   };
@@ -150,6 +175,9 @@ export default function InvestClient({
   const [showKiteBox, setShowKiteBox] = useState(false);
   const [kiteTokenInput, setKiteTokenInput] = useState("");
   const [budgetInput, setBudgetInput] = useState(String(initialData?.portfolio?.capital_rs ?? 200000));
+  const [mfBudgetInput, setMfBudgetInput] = useState(
+    String(initialData?.portfolio?.mf_budget_rs ?? initialData?.treasury?.mf?.budget_rs ?? 500000),
+  );
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -360,12 +388,12 @@ export default function InvestClient({
             </div>
           </section>
 
-          <section className="rounded-xl border border-emerald-900/60 bg-[#0b1220] p-4 space-y-3">
+          <section className="rounded-xl border border-emerald-900/60 bg-[#0b1220] p-4 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; 50/50 Wealth Treasury (Ring-Fenced from Intraday)</h2>
+                <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; Wealth Treasury (Ring-Fenced from Intraday)</h2>
                 <p className="text-[11px] text-slate-400">
-                  Fixed budget ({fmtInr(data.portfolio.capital_rs)}) → <b>50%</b> 20-Year Direct MF Basket (40% Parag Parikh Flexi · 30% UTI Nifty 50 · 30% Motilal Midcap 150, weekly STP + 2× on dips) · <b>50%</b> Active AI Stocks + {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} / {data.treasury?.gold_etf?.symbol || "GOLDBEES"}
+                  Active Equity ({fmtInr(data.portfolio.capital_rs)}): AI Stocks + {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} / {data.treasury?.gold_etf?.symbol || "GOLDBEES"} · Separate Direct MF Pool ({fmtInr(data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000)}): Daily 14:15 IST dynamic dip-averaging (no blind SIP)
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -375,27 +403,28 @@ export default function InvestClient({
                   step={10000}
                   value={budgetInput}
                   onChange={(e) => setBudgetInput(e.target.value)}
-                  className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-slate-100"
-                  aria-label="Fixed Invest AI Capital Budget in INR"
+                  className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-slate-100"
+                  aria-label="Active Equity Capital Budget in INR"
                 />
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => sendCtrl("SET_CAPITAL_BUDGET", undefined, undefined, Number(budgetInput))}
-                  className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-3 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/60"
+                  className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/60"
                 >
-                  Set Budget (₹)
+                  Set Equity (₹)
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => sendCtrl("TOGGLE_TREASURY")}
-                  className={`rounded-lg border px-3 py-1 text-xs font-semibold ${data.portfolio.treasury_enabled !== false ? "border-cyan-700 bg-cyan-950/60 text-cyan-200" : "border-slate-700 bg-slate-900 text-slate-400"}`}
+                  className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${data.portfolio.treasury_enabled !== false ? "border-cyan-700 bg-cyan-950/60 text-cyan-200" : "border-slate-700 bg-slate-900 text-slate-400"}`}
                 >
-                  Auto-Sweep: {data.portfolio.treasury_enabled !== false ? "ON" : "OFF"}
+                  ETF Sweep: {data.portfolio.treasury_enabled !== false ? "ON" : "OFF"}
                 </button>
               </div>
             </div>
+
             <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 text-xs">
               <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
                 <div className="text-[10px] uppercase text-slate-400">Active Stocks</div>
@@ -410,15 +439,134 @@ export default function InvestClient({
                 <div className="mt-0.5 font-bold tabular-nums text-amber-300">{fmtInr(data.portfolio.gold_etf_rs ?? 0)}</div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
-                <div className="text-[10px] uppercase text-slate-400">20Y Direct MF (50% Target)</div>
+                <div className="text-[10px] uppercase text-slate-400">Direct MF Deployed</div>
                 <div className="mt-0.5 font-bold tabular-nums text-emerald-300">
-                  {fmtInr(data.portfolio.mf_invested_rs ?? 0)} <span className="text-[10px] font-normal text-slate-400">/ {fmtInr(data.portfolio.mf_target_rs ?? data.portfolio.capital_rs * 0.5)}</span>
+                  {fmtInr(data.portfolio.mf_invested_rs ?? 0)}{" "}
+                  <span className="text-[10px] font-normal text-slate-400">
+                    / {fmtInr(data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000)}
+                  </span>
                 </div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
-                <div className="text-[10px] uppercase text-slate-400">Free Invest Cash</div>
+                <div className="text-[10px] uppercase text-slate-400">Free Equity Cash</div>
                 <div className="mt-0.5 font-bold tabular-nums text-slate-100">{fmtInr(data.portfolio.cash_rs)}</div>
               </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800/90 bg-[#080f1b] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-bold text-cyan-300">
+                    Dynamic Direct Mutual Fund Manager · Daily 14:15 IST Monitor (Same-Day Coin NAV)
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    4 nimble AMC-diversified Direct Growth funds · Staggered dip-buying &amp; cost-averaging ·{" "}
+                    {data.treasury?.mf?.last_monitor_ist ? `Last scan ${data.treasury.mf.last_monitor_ist}` : "Awaiting first 14:15 scan"}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="number"
+                    min={25000}
+                    step={25000}
+                    value={mfBudgetInput}
+                    onChange={(e) => setMfBudgetInput(e.target.value)}
+                    className="w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-slate-100"
+                    aria-label="Dedicated Direct Mutual Fund Budget in INR"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => sendCtrl("SET_MF_BUDGET", undefined, undefined, Number(mfBudgetInput))}
+                    className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-2.5 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/60"
+                  >
+                    Set MF Budget (₹)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => sendCtrl("TOGGLE_MF_AUTO")}
+                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${(data.portfolio.mf_auto_enabled ?? data.treasury?.mf?.auto_enabled) !== false ? "border-emerald-700 bg-emerald-950/60 text-emerald-200" : "border-slate-700 bg-slate-900 text-slate-400"}`}
+                  >
+                    MF 14:15 Auto: {(data.portfolio.mf_auto_enabled ?? data.treasury?.mf?.auto_enabled) !== false ? "ON" : "OFF"}
+                  </button>
+                </div>
+              </div>
+
+              {(data.treasury?.mf?.funds?.length ?? 0) > 0 && (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-slate-800 text-[10px] uppercase text-slate-400">
+                      <tr>
+                        <th className="py-1.5 pr-3">Direct Growth Fund</th>
+                        <th className="py-1.5 pr-3 text-right">Weight / Target</th>
+                        <th className="py-1.5 pr-3 text-right">Deployed</th>
+                        <th className="py-1.5 pr-3 text-right">NAV / Avg Cost</th>
+                        <th className="py-1.5 pr-3 text-right">52W DD · 50-DMA · RSI</th>
+                        <th className="py-1.5 pr-3 text-right">Opp Score</th>
+                        <th className="py-1.5">14:15 Dynamic Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60">
+                      {(data.treasury?.mf?.funds ?? []).map((f) => {
+                        const mfBud = data.portfolio.mf_budget_rs ?? data.treasury?.mf?.budget_rs ?? 500000;
+                        const tgt = mfBud * f.weight;
+                        const sc = f.opportunity_score ?? 0;
+                        const act = f.action_label || "WAIT_FOR_DIP";
+                        const buySignal = act === "CRASH_BUY" || act === "DIP_BUY" || act === "MILD_PULLBACK" || act === "PACE_DEPLOY" || act === "EXECUTED_TODAY";
+                        return (
+                          <tr key={f.isin} className="hover:bg-slate-900/40">
+                            <td className="py-2 pr-3">
+                              <div className="font-semibold text-slate-100">{f.name}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {f.category || "Equity Direct"} · {f.isin}
+                              </div>
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">
+                              <div className="font-semibold text-slate-200">{Math.round(f.weight * 100)}%</div>
+                              <div className="text-[10px] text-slate-400">{fmtInr(tgt)}</div>
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap font-semibold text-emerald-300">
+                              {fmtInr(f.invested_rs)}
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">
+                              <div>{f.last_nav ? `₹${f.last_nav.toFixed(2)}` : "—"}</div>
+                              <div className="text-[10px] text-slate-400">
+                                {f.avg_nav && f.avg_nav > 0 ? `Avg ₹${f.avg_nav.toFixed(2)}` : "No fills yet"}
+                              </div>
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap text-[11px]">
+                              <span className={(f.dd_52w_pct ?? 0) <= -4 ? "text-emerald-300 font-semibold" : "text-slate-300"}>
+                                {fmtPct(f.dd_52w_pct)}
+                              </span>
+                              {" · "}
+                              <span className={(f.vs_sma50_pct ?? 0) < 0 ? "text-emerald-300" : "text-slate-400"}>
+                                {fmtPct(f.vs_sma50_pct)}
+                              </span>
+                              {" · "}
+                              <span className="text-slate-400">RSI {f.rsi14 !== undefined ? f.rsi14.toFixed(0) : "—"}</span>
+                            </td>
+                            <td className="py-2 pr-3 text-right tabular-nums whitespace-nowrap">
+                              <span className={`rounded px-1.5 py-0.5 text-[11px] font-bold ${sc >= 60 ? "bg-emerald-950 text-emerald-300" : sc >= 40 ? "bg-cyan-950 text-cyan-300" : "bg-slate-800 text-slate-300"}`}>
+                                {sc}/100
+                              </span>
+                            </td>
+                            <td className="py-2 text-[11px]">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${buySignal ? "bg-emerald-950 text-emerald-300" : act === "HOLD_OVERBOUGHT" ? "bg-amber-950 text-amber-300" : "bg-slate-800 text-slate-300"}`}>
+                                  {act.replace(/_/g, " ")}
+                                  {f.recommended_tranche_rs && f.recommended_tranche_rs > 0 ? ` · ${fmtInr(f.recommended_tranche_rs)}` : ""}
+                                </span>
+                              </div>
+                              {f.rationale && <div className="mt-0.5 text-[10px] text-slate-400">{f.rationale}</div>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </section>
 

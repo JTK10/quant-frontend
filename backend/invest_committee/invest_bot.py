@@ -78,16 +78,48 @@ LIMIT_BUFFER_PCT = 0.30  # +-0.30% protected limit order
 FUND_CACHE_DAYS = 14
 AI_CACHE_DAYS = 7
 
-# Agent 7 (Fund Manager / Treasury) Defaults — strictly ring-fenced inside state["capital_rs"]
-# 50% Long-Term 20-Year Direct Mutual Fund Basket (Zerodha Coin) + 50% Active Quant/AI Equity & ETF Treasury
-MF_TARGET_PCT = float(os.environ.get("INVEST_MF_TARGET_PCT", "50.0"))
+# Agent 7 (Fund Manager / Treasury) Defaults — strictly ring-fenced inside fixed budgets
+# Separate Dedicated Direct Mutual Fund Budget (default ₹5,00,000, NO Parag Parikh, NO blind SIP!)
+# Daily 14:15 IST Dynamic Dip-Averaging & Pacing Monitor (15 min before Zerodha Coin 14:30 same-day NAV cutoff)
+MF_BUDGET_DEFAULT_RS = float(os.environ.get("INVEST_MF_BUDGET_RS", "500000"))
 MF_BASKET = [
-    {"isin": "INF879O01027", "name": "Parag Parikh Flexi Cap Direct", "weight": 0.40, "min_rs": 1000.0},
-    {"isin": "INF789F01XA0", "name": "UTI Nifty 50 Index Direct", "weight": 0.30, "min_rs": 1000.0},
-    {"isin": "INF247L01916", "name": "Motilal Oswal Midcap 150 Index Direct", "weight": 0.30, "min_rs": 500.0},
+    {
+        "isin": "INF247L01502",
+        "amfi_code": 129046,
+        "name": "Motilal Oswal Flexi Cap Direct",
+        "category": "Flexi Cap",
+        "benchmark": "^NSEI",
+        "weight": 0.25,
+        "min_rs": 500.0,
+    },
+    {
+        "isin": "INF205K01MV6",
+        "amfi_code": 120403,
+        "name": "Invesco India Midcap Direct",
+        "category": "Mid Cap",
+        "benchmark": "MID150BEES.NS",
+        "weight": 0.30,
+        "min_rs": 100.0,
+    },
+    {
+        "isin": "INF03VN01597",
+        "amfi_code": 150584,
+        "name": "WhiteOak Capital Mid Cap Direct",
+        "category": "Mid Cap",
+        "benchmark": "MID150BEES.NS",
+        "weight": 0.25,
+        "min_rs": 500.0,
+    },
+    {
+        "isin": "INF194KB1AL4",
+        "amfi_code": 147946,
+        "name": "Bandhan Small Cap Direct",
+        "category": "Small Cap",
+        "benchmark": "MID150BEES.NS",
+        "weight": 0.20,
+        "min_rs": 1000.0,
+    },
 ]
-MF_WEEKLY_TRANCHE_RS = float(os.environ.get("INVEST_MF_WEEKLY_TRANCHE_RS", "15000"))
-MF_MIN_GAP_DAYS = int(os.environ.get("INVEST_MF_MIN_GAP_DAYS", "5"))  # systematic weekly STP cadence (2x on dips)
 LIQUID_ETF = os.environ.get("INVEST_LIQUID_ETF", "LIQUIDCASE")
 GOLD_ETF = os.environ.get("INVEST_GOLD_ETF", "GOLDBEES")
 CASH_BUFFER_RS = float(os.environ.get("INVEST_CASH_BUFFER_RS", "5000"))
@@ -1091,14 +1123,65 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
 # ---------------------------------------------------------------------------
 # State, ORDS Publish, Control Polling & Telegram Alerts
 # ---------------------------------------------------------------------------
+def _default_mf_fund(spec: dict[str, Any]) -> dict[str, Any]:
+    return {
+        **spec,
+        "invested_rs": 0.0,
+        "units": 0.0,
+        "avg_nav": 0.0,
+        "last_buy_date": None,
+        "last_nav": 0.0,
+        "last_nav_date": None,
+        "dd_52w_pct": 0.0,
+        "vs_sma50_pct": 0.0,
+        "vs_sma200_pct": 0.0,
+        "rsi14": 50.0,
+        "vs_cost_pct": None,
+        "opportunity_score": 0,
+        "recommended_tranche_rs": 0.0,
+        "action_label": "WAIT_FOR_DIP",
+        "rationale": "Monitoring daily at 14:15 IST",
+    }
+
+
 def _default_mf_state() -> dict[str, Any]:
     return {
-        "target_pct": MF_TARGET_PCT,
+        "budget_rs": MF_BUDGET_DEFAULT_RS,
+        "auto_enabled": True,
         "invested_rs": 0.0,
         "last_mf_date": None,
-        "funds": [{**f, "invested_rs": 0.0} for f in MF_BASKET],
+        "last_monitor_ist": None,
+        "intraday_benchmarks": {},
+        "funds": [_default_mf_fund(f) for f in MF_BASKET],
         "orders": [],
     }
+
+
+def _sync_mf_basket(mf: dict[str, Any]) -> None:
+    """Ensure MF state carries the active 4-fund non-Parag-Parikh basket while preserving any existing holdings/cost basis."""
+    for legacy_k in ("isin", "name", "target_pct"):
+        mf.pop(legacy_k, None)
+    mf.setdefault("budget_rs", MF_BUDGET_DEFAULT_RS)
+    mf.setdefault("auto_enabled", True)
+    mf.setdefault("last_mf_date", None)
+    mf.setdefault("last_monitor_ist", None)
+    mf.setdefault("intraday_benchmarks", {})
+    mf.setdefault("orders", [])
+    existing_by_isin = {str(x.get("isin", "")): x for x in mf.get("funds", []) if isinstance(x, dict)}
+    synced = []
+    for spec in MF_BASKET:
+        prev = existing_by_isin.get(spec["isin"], {})
+        base = _default_mf_fund(spec)
+        for keep_k in (
+            "invested_rs", "units", "avg_nav", "last_buy_date", "last_nav", "last_nav_date",
+            "dd_52w_pct", "vs_sma50_pct", "vs_sma200_pct", "rsi14", "vs_cost_pct",
+            "opportunity_score", "recommended_tranche_rs", "action_label", "rationale",
+        ):
+            if keep_k in prev and prev[keep_k] is not None:
+                base[keep_k] = prev[keep_k]
+        synced.append(base)
+    mf["funds"] = synced
+    mf["invested_rs"] = round(sum(float(x.get("invested_rs", 0.0)) for x in synced), 2)
 
 
 def load_state() -> dict[str, Any]:
@@ -1112,10 +1195,7 @@ def load_state() -> dict[str, Any]:
             "last_sweep_ist": None,
         })
         mf = tr.setdefault("mf", _default_mf_state())
-        mf["target_pct"] = MF_TARGET_PCT
-        if "funds" not in mf or not mf["funds"]:
-            mf["funds"] = [{**f, "invested_rs": 0.0} for f in MF_BASKET]
-        mf.setdefault("last_mf_date", None)
+        _sync_mf_basket(mf)
         return st
     return {
         "mode": "AUTO",  # AUTO | PAPER | PAUSED
@@ -1281,7 +1361,17 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
                     state["capital_rs"] = round(new_cap, 2)
                     state["cash_rs"] = round(max(0.0, float(state.get("cash_rs", 0.0)) + delta), 2)
                     applied.append(f"BUDGET_SET_₹{new_cap:,.0f}")
-                    send_telegram(f"💼 Agent 7 (Fund Manager): Fixed Invest AI budget updated to ₹{new_cap:,.0f} (free cash ₹{state['cash_rs']:,.0f}, 20% MF target ₹{new_cap*MF_TARGET_PCT/100:,.0f}).")
+                    send_telegram(f"💼 Agent 7 (Fund Manager): Active Equity budget updated to ₹{new_cap:,.0f} (free cash ₹{state['cash_rs']:,.0f}).")
+            elif act == "SET_MF_BUDGET":
+                new_mf = float(it.get("amount_rs") or 0)
+                if 25000 <= new_mf <= 50000000:
+                    state["treasury"]["mf"]["budget_rs"] = round(new_mf, 2)
+                    applied.append(f"MF_BUDGET_₹{new_mf:,.0f}")
+                    send_telegram(f"🏦 Agent 7 (Dynamic MF Manager): Dedicated Direct MF budget updated to ₹{new_mf:,.0f} (deployed ₹{state['treasury']['mf'].get('invested_rs', 0):,.0f}).")
+            elif act == "TOGGLE_MF_AUTO":
+                mf_node = state["treasury"]["mf"]
+                mf_node["auto_enabled"] = not bool(mf_node.get("auto_enabled", True))
+                applied.append(f"MF_AUTO_{'ON' if mf_node['auto_enabled'] else 'OFF'}")
             elif act == "TOGGLE_TREASURY":
                 state["treasury_enabled"] = not bool(state.get("treasury_enabled", True))
                 applied.append(f"TREASURY_{'ON' if state['treasury_enabled'] else 'OFF'}")
@@ -1411,16 +1501,12 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             else:
                 growth_held += 1
 
-        # Equity budget = (100 - MF_TARGET_PCT)% of fixed Invest AI capital (20% reserved for Direct Mutual Fund)
+        # Active Equity budget is strictly ring-fenced inside state["capital_rs"] (separate from dedicated MF budget)
         tr = state["treasury"]
         liq_val = tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0)
         gold_val = tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0)
-        mf_val = float(tr["mf"].get("invested_rs", 0.0))
         eq_invested = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
-        equity_pool = (state["cash_rs"] + liq_val + gold_val + eq_invested)
-        # Keep 20% MF allocation intact if not yet deployed
-        mf_remaining = max(0.0, (state["capital_rs"] * MF_TARGET_PCT / 100.0) - mf_val)
-        deployable_eq_pool = max(0.0, equity_pool - mf_remaining)
+        deployable_eq_pool = max(0.0, state["cash_rs"] + liq_val + gold_val + eq_invested)
         slot_rs = min(MAX_ORDER_RS, round(deployable_eq_pool / MAX_POSITIONS, 0))
 
         for c in shortlist:
@@ -1485,6 +1571,9 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             else:
                 growth_held += 1
 
+    # Refresh daily AMFI Opportunity Scores for the 4-Fund Dynamic Direct MF Basket
+    refresh_mf_scores(state, use_intraday=False)
+
     # Replace stale queued BUYs with fresh EOD plan; preserve queued SELLs
     state["pending_orders"] = [o for o in state["pending_orders"] if o.get("side") == "SELL" and o.get("status") == "QUEUED"] + pending_sells + planned_buys
     state["last_eod_date"] = as_of
@@ -1495,6 +1584,7 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
     liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
     gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
     mf_val_rs = round(float(tr["mf"].get("invested_rs", 0.0)), 0)
+    mf_budget_rs = round(float(tr["mf"].get("budget_rs", MF_BUDGET_DEFAULT_RS)), 0)
     running_pnl = sum(p.get("running_pnl_rs", 0) for p in state["open_positions"].values())
     realized_pnl = sum(t.get("pnl_rs", 0) for t in state["closed_trades"])
 
@@ -1515,7 +1605,9 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             "liquid_etf_rs": liq_val_rs,
             "gold_etf_rs": gold_val_rs,
             "mf_invested_rs": mf_val_rs,
-            "mf_target_rs": round(state["capital_rs"] * MF_TARGET_PCT / 100.0, 0),
+            "mf_budget_rs": mf_budget_rs,
+            "mf_target_rs": mf_budget_rs,
+            "mf_auto_enabled": bool(tr["mf"].get("auto_enabled", True)),
             "total_value_rs": round(state["cash_rs"] + invested_rs + liq_val_rs + gold_val_rs + mf_val_rs, 0),
             "running_pnl_rs": round(running_pnl, 0),
             "realized_pnl_rs": round(realized_pnl, 0),
@@ -1758,8 +1850,371 @@ def phase_treasury_pre() -> None:
     send_telegram(msg)
 
 
+# ---------------------------------------------------------------------------
+# Agent 7B: Dynamic Direct Mutual Fund Monitor (14:15 IST Mon-Fri)
+# NO blind SIP — daily AMFI NAV + live 14:15 intraday dip-averaging & pacing
+# ---------------------------------------------------------------------------
+def fetch_yahoo_intraday_chg_pct(ticker: str) -> float | None:
+    try:
+        u = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(ticker)}?interval=5m&range=1d"
+        req = urllib.request.Request(u, headers=WEB_HDR)
+        with urllib.request.urlopen(req, timeout=8) as r:
+            meta = json.loads(r.read().decode("utf-8", "ignore"))["chart"]["result"][0]["meta"]
+        px = float(meta.get("regularMarketPrice") or 0.0)
+        prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or 0.0)
+        if px > 0 and prev > 0:
+            return round((px / prev - 1.0) * 100.0, 2)
+    except Exception:
+        pass
+    return None
+
+
+def fetch_amfi_nav_series(amfi_code: int, limit: int = 265) -> list[tuple[str, float]]:
+    """Return chronological [(YYYY-MM-DD, nav), ...] from api.mfapi.in (stdlib, <200 KB)."""
+    raw = http_get_bytes(f"https://api.mfapi.in/mf/{int(amfi_code)}", timeout=12)
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw.decode("utf-8", "ignore")).get("data", [])
+    except Exception:
+        return []
+    out: list[tuple[str, float]] = []
+    for row in data[:limit]:
+        try:
+            d_iso = dt.datetime.strptime(str(row["date"]), "%d-%m-%Y").date().isoformat()
+            nav = float(row["nav"])
+            if nav > 0:
+                out.append((d_iso, nav))
+        except Exception:
+            continue
+    out.reverse()  # chronological oldest -> newest
+    return out
+
+
+def _calc_rsi14(vals: list[float]) -> float:
+    if len(vals) < 16:
+        return 50.0
+    gains, losses = [], []
+    for i in range(len(vals) - 14, len(vals)):
+        d = vals[i] - vals[i - 1]
+        gains.append(max(0.0, d))
+        losses.append(max(0.0, -d))
+    avg_g = sum(gains) / 14.0
+    avg_l = sum(losses) / 14.0
+    if avg_l <= 1e-9:
+        return 100.0 if avg_g > 0 else 50.0
+    rs = avg_g / avg_l
+    return round(100.0 - (100.0 / (1.0 + rs)), 1)
+
+
+def refresh_mf_scores(state: dict[str, Any], use_intraday: bool = False) -> dict[str, float]:
+    """Fetch AMFI NAVs (+ optional 14:15 live intraday index move) and score each Direct MF (0-100)."""
+    mf = state["treasury"]["mf"]
+    _sync_mf_basket(mf)
+    budget_rs = float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS))
+    total_inv = float(mf.get("invested_rs", 0.0))
+    rem_budget = max(0.0, budget_rs - total_inv)
+    today = now_ist().date()
+
+    bench_chgs: dict[str, float] = {}
+    if use_intraday:
+        for b in sorted({str(f.get("benchmark", "^NSEI")) for f in mf["funds"]}):
+            chg = fetch_yahoo_intraday_chg_pct(b)
+            if chg is not None:
+                bench_chgs[b] = chg
+        mf["intraday_benchmarks"] = bench_chgs
+
+    last_any_d = mf.get("last_mf_date")
+    days_since_any = (today - dt.date.fromisoformat(last_any_d)).days if last_any_d else 999
+
+    for f in mf["funds"]:
+        series = fetch_amfi_nav_series(int(f["amfi_code"]), limit=265)
+        if len(series) < 55:
+            f["action_label"] = "NAV_PENDING"
+            f["rationale"] = "AMFI NAV feed temporarily unavailable"
+            f["recommended_tranche_rs"] = 0.0
+            continue
+
+        navs = [x[1] for x in series]
+        last_d, last_nav = series[-1]
+        bench_chg = bench_chgs.get(str(f.get("benchmark", "^NSEI"))) if use_intraday else None
+        if bench_chg is not None:
+            ret1d = bench_chg
+            eff_nav = last_nav * (1.0 + bench_chg / 100.0)
+        else:
+            ret1d = round((navs[-1] / navs[-2] - 1.0) * 100.0, 2) if navs[-2] > 0 else 0.0
+            eff_nav = last_nav
+
+        hi_252 = max(navs[-252:]) if len(navs) >= 252 else max(navs)
+        sma50 = sum(navs[-50:]) / 50.0
+        sma200 = sum(navs[-200:]) / 200.0 if len(navs) >= 200 else (sum(navs) / len(navs))
+        rsi14 = _calc_rsi14(navs + ([eff_nav] if bench_chg is not None else []))
+
+        dd_52w = round((eff_nav / hi_252 - 1.0) * 100.0, 2)
+        vs_sma50 = round((eff_nav / sma50 - 1.0) * 100.0, 2)
+        vs_sma200 = round((eff_nav / sma200 - 1.0) * 100.0, 2)
+
+        avg_nav = float(f.get("avg_nav") or 0.0)
+        vs_cost = round((eff_nav / avg_nav - 1.0) * 100.0, 2) if avg_nav > 0 else None
+
+        score = 0
+        reasons: list[str] = []
+        # 1. Live intraday / 1-day dip (up to 30 pts)
+        if ret1d <= -1.5:
+            score += 30
+            reasons.append(f"Sharp red day ({ret1d:+.1f}%)")
+        elif ret1d <= -0.8:
+            score += 22
+            reasons.append(f"Red day ({ret1d:+.1f}%)")
+        elif ret1d <= -0.3:
+            score += 14
+            reasons.append(f"Mild dip ({ret1d:+.1f}%)")
+        elif ret1d < 0.0:
+            score += 8
+
+        # 2. Drawdown from 52W High NAV (up to 30 pts)
+        if dd_52w <= -12.0:
+            score += 30
+            reasons.append(f"{dd_52w:.1f}% off 52W high")
+        elif dd_52w <= -7.0:
+            score += 22
+            reasons.append(f"{dd_52w:.1f}% off 52W high")
+        elif dd_52w <= -4.0:
+            score += 14
+            reasons.append(f"{dd_52w:.1f}% off 52W high")
+        elif dd_52w <= -2.0:
+            score += 7
+
+        # 3. Mean-reversion vs 50-DMA & 200-DMA (up to 25 pts)
+        if vs_sma200 <= 0.0:
+            score += 15
+            reasons.append("Below 200-DMA")
+        if vs_sma50 <= -3.0:
+            score += 10
+            reasons.append(f"{vs_sma50:.1f}% vs 50-DMA")
+        elif vs_sma50 <= -1.0:
+            score += 6
+        elif vs_sma50 <= 0.0:
+            score += 3
+
+        # 4. Oversold RSI(14) (up to 15 pts)
+        if rsi14 <= 32.0:
+            score += 15
+            reasons.append(f"Oversold RSI {rsi14:.0f}")
+        elif rsi14 <= 40.0:
+            score += 10
+        elif rsi14 <= 48.0:
+            score += 5
+
+        # 5. True Averaging Bonus below own Average Buy NAV (up to 15 pts)
+        if vs_cost is not None:
+            if vs_cost <= -5.0:
+                score += 15
+                reasons.append(f"Averaging {vs_cost:.1f}% below cost")
+            elif vs_cost <= -2.0:
+                score += 8
+                reasons.append(f"Below avg cost ({vs_cost:.1f}%)")
+
+        score = min(100, score)
+
+        # Target room & cooldown pacing
+        f_target = budget_rs * float(f["weight"])
+        f_room = max(0.0, min(rem_budget, f_target - float(f.get("invested_rs", 0.0))))
+        last_f_d = f.get("last_buy_date")
+        days_since_f = (today - dt.date.fromisoformat(last_f_d)).days if last_f_d else 999
+
+        overbought = (ret1d > 0.5 and dd_52w > -1.0 and rsi14 > 65.0)
+        tranche = 0.0
+        action = "WAIT_FOR_DIP"
+
+        if f_room < float(f.get("min_rs", 500.0)):
+            action = "TARGET_FULL"
+            reasons = ["Target allocation reached"]
+        elif overbought:
+            action = "HOLD_OVERBOUGHT"
+            reasons = [f"Overbought (RSI {rsi14:.0f}, {dd_52w:.1f}% off 52W)"]
+        elif score >= 80:
+            if days_since_f >= 4:
+                tranche, action = 30000.0, "CRASH_BUY"
+            else:
+                action = "COOLDOWN"
+                reasons.append(f"Bought {days_since_f}d ago")
+        elif score >= 60:
+            if days_since_f >= 7:
+                tranche, action = 20000.0, "DIP_BUY"
+            else:
+                action = "COOLDOWN"
+                reasons.append(f"Bought {days_since_f}d ago")
+        elif score >= 40:
+            if days_since_f >= 10:
+                tranche, action = 12000.0, "MILD_PULLBACK"
+            else:
+                action = "COOLDOWN"
+                reasons.append(f"Bought {days_since_f}d ago")
+        elif days_since_any >= 25 and (ret1d <= 0.0 or dd_52w <= -1.5):
+            tranche, action = 10000.0, "PACE_DEPLOY"
+            reasons.append(f"Stale-cash pace ({days_since_any}d since last buy)")
+        else:
+            if not reasons:
+                reasons.append(f"Near highs ({dd_52w:.1f}% off 52W, {vs_sma50:+.1f}% vs 50-DMA)")
+
+        if tranche > 0:
+            tranche = min(tranche, f_room)
+            tranche = math.floor(tranche / 500.0) * 500.0
+            if tranche < float(f.get("min_rs", 500.0)):
+                tranche = 0.0
+                action = "WAIT_FOR_DIP"
+
+        f["last_nav"] = round(last_nav, 2)
+        f["last_nav_date"] = last_d
+        f["dd_52w_pct"] = dd_52w
+        f["vs_sma50_pct"] = vs_sma50
+        f["vs_sma200_pct"] = vs_sma200
+        f["rsi14"] = rsi14
+        f["vs_cost_pct"] = vs_cost
+        f["opportunity_score"] = score
+        f["recommended_tranche_rs"] = tranche
+        f["action_label"] = action
+        f["rationale"] = " · ".join(reasons[:3])
+
+    mf["last_monitor_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
+    return bench_chgs
+
+
+def _republish_snapshot_from_state(state: dict[str, Any]) -> bool:
+    snap_p = DATA_DIR / "latest_snapshot.json"
+    if not snap_p.exists():
+        return False
+    try:
+        snap = json.loads(snap_p.read_text(encoding="utf-8"))
+        tr = state["treasury"]
+        mf = tr["mf"]
+        liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
+        gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
+        mf_val_rs = round(float(mf.get("invested_rs", 0.0)), 0)
+        mf_budget_rs = round(float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS)), 0)
+        invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+        snap["updated_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
+        snap["mode"] = state["mode"]
+        snap["treasury"] = tr
+        port = snap.setdefault("portfolio", {})
+        port["capital_rs"] = state["capital_rs"]
+        port["cash_rs"] = round(state["cash_rs"], 0)
+        port["liquid_etf_rs"] = liq_val_rs
+        port["gold_etf_rs"] = gold_val_rs
+        port["mf_invested_rs"] = mf_val_rs
+        port["mf_budget_rs"] = mf_budget_rs
+        port["mf_target_rs"] = mf_budget_rs
+        port["mf_auto_enabled"] = bool(mf.get("auto_enabled", True))
+        port["treasury_enabled"] = bool(state.get("treasury_enabled", True))
+        port["kite_token_ready"] = _kite_token_valid_today()
+        port["total_value_rs"] = round(state["cash_rs"] + invested_rs + liq_val_rs + gold_val_rs + mf_val_rs, 0)
+        atomic_write_json(snap_p, snap)
+        return publish_ords_snapshot(snap)
+    except Exception as e:
+        print(f"Republish snapshot warn: {e}", file=sys.stderr)
+        return False
+
+
+def phase_mf_monitor() -> None:
+    """14:15 IST Mon-Fri: Daily Dynamic Direct MF Monitor & Zerodha Coin Executor (15 min before 14:30 same-day NAV cutoff)."""
+    if now_ist().weekday() >= 5:
+        print("14:15 mf_monitor: weekend guard — skipping.", flush=True)
+        return
+    state = load_state()
+    poll_ords_commands(state)
+    bench_chgs = refresh_mf_scores(state, use_intraday=True)
+    mf = state["treasury"]["mf"]
+    today_iso = now_ist().date().isoformat()
+
+    if state["mode"] == "PAUSED" or not bool(mf.get("auto_enabled", True)):
+        atomic_write_json(STATE_PATH, state)
+        _republish_snapshot_from_state(state)
+        print(f"14:15 mf_monitor: scores refreshed (paused={state['mode']=='PAUSED'}, mf_auto={mf.get('auto_enabled')}); no order placed.", flush=True)
+        return
+
+    kite = get_kite_client() if state["mode"] == "AUTO" else None
+    if state["mode"] == "AUTO" and kite is None:
+        atomic_write_json(STATE_PATH, state)
+        _republish_snapshot_from_state(state)
+        print("14:15 mf_monitor: scores refreshed, Kite token not set today — skipping execution.", flush=True)
+        return
+
+    budget_rs = float(mf.get("budget_rs", MF_BUDGET_DEFAULT_RS))
+    # Rank qualifying funds by highest Opportunity Score, tie-breaking by largest rupee shortfall
+    qual = [f for f in mf["funds"] if float(f.get("recommended_tranche_rs", 0.0)) >= float(f.get("min_rs", 500.0))]
+    qual.sort(
+        key=lambda f: (
+            int(f.get("opportunity_score", 0)),
+            (budget_rs * float(f["weight"])) - float(f.get("invested_rs", 0.0)),
+        ),
+        reverse=True,
+    )
+
+    if not qual:
+        atomic_write_json(STATE_PATH, state)
+        _republish_snapshot_from_state(state)
+        top_s = max((int(f.get("opportunity_score", 0)) for f in mf["funds"]), default=0)
+        print(f"14:15 mf_monitor: holding fire (max opportunity score {top_s}/100, benchmarks={bench_chgs}).", flush=True)
+        return
+
+    # Pacing cap: max 1 fund/day normally, or up to 2 funds on a genuine washout (score >= 80)
+    max_orders_today = 2 if int(qual[0].get("opportunity_score", 0)) >= 80 else 1
+    live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
+
+    exec_lines = []
+    for f in qual[:max_orders_today]:
+        rem_budget = max(0.0, budget_rs - float(mf.get("invested_rs", 0.0)))
+        tranche = min(float(f["recommended_tranche_rs"]), rem_budget)
+        tranche = math.floor(tranche / 500.0) * 500.0
+        if tranche < float(f.get("min_rs", 500.0)):
+            continue
+        if live_bal is not None and live_bal < tranche:
+            exec_lines.append(f"🛡️ Skipped {f['name']} ₹{tranche:,.0f}: Kite live balance ₹{live_bal:,.0f} < ₹{tranche:,.0f} (protecting intraday margin)")
+            continue
+        oid = kite.place_mf_buy(f["isin"], tranche, tag="QR_MF_DYN") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
+        nav_est = float(f.get("last_nav") or 10.0)
+        est_units = tranche / max(0.01, nav_est)
+        old_inv = float(f.get("invested_rs", 0.0))
+        old_units = float(f.get("units", 0.0))
+        new_inv = round(old_inv + tranche, 2)
+        new_units = round(old_units + est_units, 4)
+        f["invested_rs"] = new_inv
+        f["units"] = new_units
+        f["avg_nav"] = round(new_inv / max(0.0001, new_units), 2)
+        f["last_buy_date"] = today_iso
+        f["action_label"] = "EXECUTED_TODAY"
+        mf["invested_rs"] = round(sum(float(x.get("invested_rs", 0.0)) for x in mf["funds"]), 2)
+        mf["last_mf_date"] = today_iso
+        mf.setdefault("orders", []).append({
+            "date": today_iso,
+            "isin": f["isin"],
+            "name": f["name"],
+            "amount_rs": tranche,
+            "score": int(f.get("opportunity_score", 0)),
+            "trigger": f.get("rationale", ""),
+            "order_id": oid,
+        })
+        mf["orders"] = mf["orders"][-60:]
+        if live_bal is not None:
+            live_bal -= tranche
+        exec_lines.append(
+            f"🏦 {f['name']} ₹{tranche:,.0f} · Score {f['opportunity_score']}/100 ({f['rationale']}) "
+            f"[Total MF ₹{mf['invested_rs']:,.0f} / ₹{budget_rs:,.0f}] [{oid}]"
+        )
+
+    atomic_write_json(STATE_PATH, state)
+    _republish_snapshot_from_state(state)
+    if exec_lines:
+        msg = f"🎯 Agent 7 Dynamic MF Entry (14:15 IST · Same-Day NAV · {state['mode']}):\n" + "\n".join(exec_lines)
+        print(msg, flush=True)
+        send_telegram(msg)
+    else:
+        print("14:15 mf_monitor: no orders executed after margin checks.", flush=True)
+
+
 def phase_treasury_post() -> None:
-    """09:35 IST: Deploy 20% Direct Mutual Fund tranche + sweep idle Invest AI cash into LIQUIDCASE / GOLDBEES."""
+    """09:35 IST: Sweep idle Active Equity cash into LIQUIDCASE / GOLDBEES (Direct MFs run separately at 14:15 IST)."""
     if now_ist().weekday() >= 5:
         return
     state = load_state()
@@ -1783,58 +2238,13 @@ def phase_treasury_post() -> None:
             pass
 
     tr = state["treasury"]
-    mf = tr["mf"]
     liq = tr["liquid_etf"]
     gold = tr["gold_etf"]
     actions = []
 
     live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
 
-    # 1. Systematic 50% Long-Term Direct Mutual Fund Basket (20-Year Core: 40% Flexi-Cap / 30% Nifty 50 / 30% Midcap 150)
-    # Rebalance-by-inflow: systematically deploys weekly tranche into whichever fund is furthest below its target weight.
-    # On market breadth dip (<45%), accelerates to 2x tranche size to buy more units at lower NAVs.
-    breadth_pct = 50.0
-    if snap_p.exists():
-        try:
-            breadth_pct = float(json.loads(snap_p.read_text(encoding="utf-8")).get("regime", {}).get("breadth_200_pct", 50.0))
-        except Exception:
-            pass
-
-    mf_target_rs = round(float(state["capital_rs"]) * MF_TARGET_PCT / 100.0, 0)
-    mf_total_inv = sum(float(f.get("invested_rs", 0.0)) for f in mf.get("funds", []))
-    mf["invested_rs"] = round(mf_total_inv, 2)
-    mf_gap = mf_target_rs - mf_total_inv
-
-    last_mf_d = mf.get("last_mf_date")
-    days_since_mf = (now_ist().date() - dt.date.fromisoformat(last_mf_d)).days if last_mf_d else 999
-    dip_boost = 2.0 if breadth_pct < 45.0 else 1.0
-
-    if mf_gap >= 1000.0 and days_since_mf >= MF_MIN_GAP_DAYS and float(state["cash_rs"]) >= 6000.0:
-        # Pick the fund with the largest rupee shortfall vs its target allocation
-        best_fund = None
-        best_shortfall = 0.0
-        for f in mf["funds"]:
-            f_tgt = mf_target_rs * float(f["weight"])
-            sf = f_tgt - float(f.get("invested_rs", 0.0))
-            if sf > best_shortfall:
-                best_shortfall = sf
-                best_fund = f
-        if best_fund and best_shortfall >= float(best_fund.get("min_rs", 1000.0)):
-            tranche_cap = MF_WEEKLY_TRANCHE_RS * dip_boost
-            tranche = min(best_shortfall, tranche_cap, float(state["cash_rs"]) - CASH_BUFFER_RS)
-            tranche = math.floor(tranche / 500.0) * 500.0
-            if tranche >= float(best_fund.get("min_rs", 1000.0)) and (live_bal is None or live_bal >= tranche):
-                oid = kite.place_mf_buy(best_fund["isin"], tranche, tag="QR_INV_MF20Y") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
-                state["cash_rs"] = round(float(state["cash_rs"]) - tranche, 2)
-                best_fund["invested_rs"] = round(float(best_fund.get("invested_rs", 0.0)) + tranche, 2)
-                mf["invested_rs"] = round(sum(float(x.get("invested_rs", 0.0)) for x in mf["funds"]), 2)
-                mf["last_mf_date"] = now_ist().date().isoformat()
-                mf.setdefault("orders", []).append({"date": mf["last_mf_date"], "isin": best_fund["isin"], "name": best_fund["name"], "amount_rs": tranche, "order_id": oid})
-                if live_bal is not None:
-                    live_bal -= tranche
-                actions.append(f"🏦 20Y MF STP{' (2× Dip Boost)' if dip_boost > 1 else ''}: {best_fund['name']} ₹{tranche:,.0f} (Total MF ₹{mf['invested_rs']:,.0f} / ₹{mf_target_rs:,.0f}) [{oid}]")
-
-    # 2. Idle Cash Sweep into LIQUIDCASE (Bull: 100% Liquid | Bear: 70% Liquid + 30% GOLDBEES)
+    # Idle Active Equity Cash Sweep into LIQUIDCASE (Bull: 100% Liquid | Bear: 70% Liquid + 30% GOLDBEES)
     excess = float(state["cash_rs"]) - CASH_BUFFER_RS
     if excess >= 5000.0:
         etf_syms = [LIQUID_ETF] if regime_bull else [LIQUID_ETF, GOLD_ETF]
@@ -1867,6 +2277,7 @@ def phase_treasury_post() -> None:
     if actions:
         tr["last_sweep_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
         atomic_write_json(STATE_PATH, state)
+        _republish_snapshot_from_state(state)
         msg = f"💼 Agent 7 (Fund Manager · 09:35 Sweep · {'BULL' if regime_bull else 'BEAR'}):\n" + "\n".join(actions) + f"\nRemaining Free Cash: ₹{state['cash_rs']:,.0f}"
         print(msg, flush=True)
         send_telegram(msg)
@@ -1877,7 +2288,7 @@ def phase_treasury_post() -> None:
 def main() -> None:
     load_env_file(ENV_PATH)
     parser = argparse.ArgumentParser(description="Quant Radar NSE Investment Committee & Kite CNC Auto-Executor")
-    parser.add_argument("--phase", choices=["eod", "exec", "treasury_pre", "treasury_post", "token", "status"], required=True)
+    parser.add_argument("--phase", choices=["eod", "exec", "treasury_pre", "treasury_post", "mf_monitor", "token", "status"], required=True)
     parser.add_argument("--skip-download", action="store_true", help="Skip NSE download and scan existing DB")
     args = parser.parse_args()
 
@@ -1893,18 +2304,25 @@ def main() -> None:
             phase_treasury_pre()
         elif args.phase == "treasury_post":
             phase_treasury_post()
+        elif args.phase == "mf_monitor":
+            phase_mf_monitor()
         elif args.phase == "token":
             st = load_state()
             applied = poll_ords_commands(st)
             if applied:
                 atomic_write_json(STATE_PATH, st)
+                _republish_snapshot_from_state(st)
                 print("Applied commands:", applied, flush=True)
         elif args.phase == "status":
             st = load_state()
+            mf = st["treasury"]["mf"]
             print(json.dumps({
                 "mode": st["mode"],
                 "capital_rs": st["capital_rs"],
                 "cash_rs": st["cash_rs"],
+                "mf_budget_rs": mf.get("budget_rs", MF_BUDGET_DEFAULT_RS),
+                "mf_invested_rs": mf.get("invested_rs", 0.0),
+                "mf_auto_enabled": mf.get("auto_enabled", True),
                 "open_positions": len(st["open_positions"]),
                 "pending_orders": len(st["pending_orders"]),
                 "kite_token_ready": _kite_token_valid_today(),
