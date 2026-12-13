@@ -81,14 +81,25 @@ export type InvestSnapshot = {
     capital_rs: number;
     cash_rs: number;
     invested_rs: number;
+    liquid_etf_rs?: number;
+    gold_etf_rs?: number;
+    mf_invested_rs?: number;
+    mf_target_rs?: number;
     total_value_rs: number;
     running_pnl_rs: number;
     realized_pnl_rs: number;
     open_count: number;
     max_positions: number;
+    treasury_enabled?: boolean;
     ai_enabled: boolean;
     kite_token_ready: boolean;
     kite_login_url?: string | null;
+  };
+  treasury?: {
+    liquid_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
+    gold_etf?: { symbol: string; qty: number; avg_px: number; last_px: number };
+    mf?: { isin: string; name: string; invested_rs: number; target_pct: number };
+    last_sweep_ist?: string | null;
   };
   open_positions: InvestPosition[];
   pending_orders: InvestOrder[];
@@ -131,6 +142,7 @@ export default function InvestClient({
   const [filter, setFilter] = useState<"ELITE" | "CORE" | "GROWTH" | "ALL">("ELITE");
   const [showKiteBox, setShowKiteBox] = useState(false);
   const [kiteTokenInput, setKiteTokenInput] = useState("");
+  const [budgetInput, setBudgetInput] = useState(String(initialData?.portfolio?.capital_rs ?? 200000));
 
   const refresh = useCallback(async () => {
     setBusy(true);
@@ -146,14 +158,14 @@ export default function InvestClient({
     }
   }, []);
 
-  const sendCtrl = async (action: string, symbol?: string, requestToken?: string) => {
+  const sendCtrl = async (action: string, symbol?: string, requestToken?: string, amountRs?: number) => {
     setBusy(true);
     setCtrlMsg(null);
     try {
       const r = await fetch("/api/invest-control", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, symbol, request_token: requestToken }),
+        body: JSON.stringify({ action, symbol, request_token: requestToken, amount_rs: amountRs }),
       });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
@@ -338,6 +350,68 @@ export default function InvestClient({
               <div className="text-[11px] uppercase text-slate-400">Queued 09:25 Orders</div>
               <div className="mt-1 text-lg font-bold tabular-nums text-cyan-300">{queued.length}</div>
               <div className="text-[11px] text-slate-400">CNC Limit ±0.3%</div>
+            </div>
+          </section>
+
+          <section className="rounded-xl border border-emerald-900/60 bg-[#0b1220] p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-emerald-300">Agent 7 · Fund Manager &amp; Treasury (Ring-Fenced from Intraday)</h2>
+                <p className="text-[11px] text-slate-400">
+                  Strictly manages only your fixed budget ({fmtInr(data.portfolio.capital_rs)}) · 20% Direct MF ({data.treasury?.mf?.name || "Parag Parikh Flexi Cap Direct"}) · Idle cash → {data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"} (auto-sells at 09:20 IST for stock buys; 30% {data.treasury?.gold_etf?.symbol || "GOLDBEES"} in Bear Regime)
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={20000}
+                  step={10000}
+                  value={budgetInput}
+                  onChange={(e) => setBudgetInput(e.target.value)}
+                  className="w-32 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs tabular-nums text-slate-100"
+                  aria-label="Fixed Invest AI Capital Budget in INR"
+                />
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => sendCtrl("SET_CAPITAL_BUDGET", undefined, undefined, Number(budgetInput))}
+                  className="rounded-lg border border-emerald-700 bg-emerald-950/60 px-3 py-1 text-xs font-semibold text-emerald-300 hover:bg-emerald-900/60"
+                >
+                  Set Budget (₹)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => sendCtrl("TOGGLE_TREASURY")}
+                  className={`rounded-lg border px-3 py-1 text-xs font-semibold ${data.portfolio.treasury_enabled !== false ? "border-cyan-700 bg-cyan-950/60 text-cyan-200" : "border-slate-700 bg-slate-900 text-slate-400"}`}
+                >
+                  Auto-Sweep: {data.portfolio.treasury_enabled !== false ? "ON" : "OFF"}
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-5 text-xs">
+              <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Active Stocks</div>
+                <div className="mt-0.5 font-bold tabular-nums text-slate-100">{fmtInr(data.portfolio.invested_rs)}</div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Liquid ETF ({data.treasury?.liquid_etf?.symbol || "LIQUIDCASE"})</div>
+                <div className="mt-0.5 font-bold tabular-nums text-cyan-300">{fmtInr(data.portfolio.liquid_etf_rs ?? 0)}</div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Gold Hedge ({data.treasury?.gold_etf?.symbol || "GOLDBEES"})</div>
+                <div className="mt-0.5 font-bold tabular-nums text-amber-300">{fmtInr(data.portfolio.gold_etf_rs ?? 0)}</div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Direct MF (20% Target)</div>
+                <div className="mt-0.5 font-bold tabular-nums text-emerald-300">
+                  {fmtInr(data.portfolio.mf_invested_rs ?? 0)} <span className="text-[10px] font-normal text-slate-400">/ {fmtInr(data.portfolio.mf_target_rs ?? data.portfolio.capital_rs * 0.2)}</span>
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800 bg-[#09101c] p-2.5">
+                <div className="text-[10px] uppercase text-slate-400">Free Invest Cash</div>
+                <div className="mt-0.5 font-bold tabular-nums text-slate-100">{fmtInr(data.portfolio.cash_rs)}</div>
+              </div>
             </div>
           </section>
 

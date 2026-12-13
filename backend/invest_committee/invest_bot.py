@@ -78,6 +78,15 @@ LIMIT_BUFFER_PCT = 0.30  # +-0.30% protected limit order
 FUND_CACHE_DAYS = 14
 AI_CACHE_DAYS = 7
 
+# Agent 7 (Fund Manager / Treasury) Defaults — strictly ring-fenced inside state["capital_rs"]
+MF_TARGET_PCT = float(os.environ.get("INVEST_MF_TARGET_PCT", "20.0"))
+MF_ISIN = os.environ.get("INVEST_MF_ISIN", "INF879O01027")  # Parag Parikh Flexi Cap - Direct Growth
+MF_NAME = os.environ.get("INVEST_MF_NAME", "Parag Parikh Flexi Cap Direct")
+MF_MAX_TRANCHE_RS = float(os.environ.get("INVEST_MF_MAX_TRANCHE_RS", "20000"))
+LIQUID_ETF = os.environ.get("INVEST_LIQUID_ETF", "LIQUIDCASE")
+GOLD_ETF = os.environ.get("INVEST_GOLD_ETF", "GOLDBEES")
+CASH_BUFFER_RS = float(os.environ.get("INVEST_CASH_BUFFER_RS", "5000"))
+
 ETF_SUBSTRS = ("BEES", "ETF", "LIQUID", "GOLD", "SILVER", "GILT", "BHARAT22", "CPSE", "NIFTY", "SENSEX", "MID150", "SML250")
 WEB_HDR = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
@@ -244,6 +253,36 @@ class KiteCNCClient:
 
     def get_orders(self) -> list[dict[str, Any]]:
         return self._req("GET", "/orders").get("data", []) or []
+
+    def get_equity_live_balance(self) -> float | None:
+        try:
+            eq = (self._req("GET", "/user/margins").get("data") or {}).get("equity", {})
+            avail = eq.get("available") or {}
+            val = avail.get("live_balance")
+            if val is None:
+                val = avail.get("cash")
+            return float(val) if val is not None else None
+        except Exception:
+            return None
+
+    def get_mf_holdings(self) -> list[dict[str, Any]]:
+        try:
+            return self._req("GET", "/mf/holdings").get("data", []) or []
+        except Exception:
+            return []
+
+    def place_mf_buy(self, tradingsymbol: str, amount_rs: float, tag: str = "QR_INV_MF") -> str:
+        res = self._req(
+            "POST",
+            "/mf/orders",
+            form={
+                "tradingsymbol": tradingsymbol,
+                "transaction_type": "BUY",
+                "amount": str(int(round(amount_rs))),
+                "tag": tag[:20],
+            },
+        )
+        return str(res.get("data", {}).get("order_id", ""))
 
     def place_cnc_limit(self, symbol: str, side: str, qty: int, price: float, tag: str) -> str:
         tick_price = round(round(price / 0.05) * 0.05, 2)
@@ -1049,13 +1088,28 @@ def run_ai_committee(conn: sqlite3.Connection, candidate: dict[str, Any]) -> dic
 # ---------------------------------------------------------------------------
 def load_state() -> dict[str, Any]:
     if STATE_PATH.exists():
-        return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+        st.setdefault("treasury_enabled", True)
+        st.setdefault("treasury", {
+            "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
+            "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
+            "mf": {"isin": MF_ISIN, "name": MF_NAME, "invested_rs": 0.0, "target_pct": MF_TARGET_PCT, "orders": []},
+            "last_sweep_ist": None,
+        })
+        return st
     return {
         "mode": "AUTO",  # AUTO | PAPER | PAUSED
+        "treasury_enabled": True,
         "capital_rs": INITIAL_CAPITAL_RS,
         "cash_rs": INITIAL_CAPITAL_RS,
         "max_positions": MAX_POSITIONS,
         "open_positions": {},  # sym -> {qty, entry_px, entry_date, sleeve, sector, peak_close, last_close, order_id}
+        "treasury": {
+            "liquid_etf": {"symbol": LIQUID_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
+            "gold_etf": {"symbol": GOLD_ETF, "qty": 0, "avg_px": 0.0, "last_px": 0.0},
+            "mf": {"isin": MF_ISIN, "name": MF_NAME, "invested_rs": 0.0, "target_pct": MF_TARGET_PCT, "orders": []},
+            "last_sweep_ist": None,
+        },
         "pending_orders": [],  # [{id, date, side, symbol, sleeve, sector, signal_close, target_rs, reason, status}]
         "closed_trades": [],
         "processed_cmd_ids": [],
@@ -1200,6 +1254,17 @@ def poll_ords_commands(state: dict[str, Any]) -> list[str]:
                 state["mode"] = "PAUSED"
                 state["pending_orders"] = [o for o in state.get("pending_orders", []) if o.get("side") == "SELL"]
                 applied.append("KILL_SWITCH_ENGAGED")
+            elif act == "SET_CAPITAL_BUDGET":
+                new_cap = float(it.get("amount_rs") or 0)
+                if 20000 <= new_cap <= 50000000:
+                    delta = new_cap - float(state.get("capital_rs", INITIAL_CAPITAL_RS))
+                    state["capital_rs"] = round(new_cap, 2)
+                    state["cash_rs"] = round(max(0.0, float(state.get("cash_rs", 0.0)) + delta), 2)
+                    applied.append(f"BUDGET_SET_₹{new_cap:,.0f}")
+                    send_telegram(f"💼 Agent 7 (Fund Manager): Fixed Invest AI budget updated to ₹{new_cap:,.0f} (free cash ₹{state['cash_rs']:,.0f}, 20% MF target ₹{new_cap*MF_TARGET_PCT/100:,.0f}).")
+            elif act == "TOGGLE_TREASURY":
+                state["treasury_enabled"] = not bool(state.get("treasury_enabled", True))
+                applied.append(f"TREASURY_{'ON' if state['treasury_enabled'] else 'OFF'}")
             elif act == "SET_KITE_REQUEST_TOKEN":
                 raw_tok = str(it.get("request_token") or "").strip()
                 # Accept either raw request_token or full redirected Kite URL
@@ -1326,8 +1391,17 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             else:
                 growth_held += 1
 
-        total_eq = state["cash_rs"] + sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
-        slot_rs = min(MAX_ORDER_RS, round(total_eq / MAX_POSITIONS, 0))
+        # Equity budget = (100 - MF_TARGET_PCT)% of fixed Invest AI capital (20% reserved for Direct Mutual Fund)
+        tr = state["treasury"]
+        liq_val = tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0)
+        gold_val = tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0)
+        mf_val = float(tr["mf"].get("invested_rs", 0.0))
+        eq_invested = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+        equity_pool = (state["cash_rs"] + liq_val + gold_val + eq_invested)
+        # Keep 20% MF allocation intact if not yet deployed
+        mf_remaining = max(0.0, (state["capital_rs"] * MF_TARGET_PCT / 100.0) - mf_val)
+        deployable_eq_pool = max(0.0, equity_pool - mf_remaining)
+        slot_rs = min(MAX_ORDER_RS, round(deployable_eq_pool / MAX_POSITIONS, 0))
 
         for c in shortlist:
             if len(open_syms) + len(planned_buys) >= MAX_POSITIONS:
@@ -1365,7 +1439,8 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
                 size_mult, tier_lbl = 1.00, "FULL 100%"
 
             sized_rs = min(MAX_ORDER_RS, round(slot_rs * size_mult, 0))
-            if state["cash_rs"] < sized_rs or sized_rs < c["close"]:
+            available_for_buys = state["cash_rs"] + liq_val * 0.80
+            if available_for_buys < sized_rs or sized_rs < c["close"]:
                 continue
 
             planned_buys.append({
@@ -1396,6 +1471,10 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
     atomic_write_json(STATE_PATH, state)
 
     invested_rs = sum(p["qty"] * p.get("last_close", p["entry_px"]) for p in state["open_positions"].values())
+    tr = state["treasury"]
+    liq_val_rs = round(tr["liquid_etf"]["qty"] * (tr["liquid_etf"].get("last_px") or tr["liquid_etf"].get("avg_px") or 0.0), 0)
+    gold_val_rs = round(tr["gold_etf"]["qty"] * (tr["gold_etf"].get("last_px") or tr["gold_etf"].get("avg_px") or 0.0), 0)
+    mf_val_rs = round(float(tr["mf"].get("invested_rs", 0.0)), 0)
     running_pnl = sum(p.get("running_pnl_rs", 0) for p in state["open_positions"].values())
     realized_pnl = sum(t.get("pnl_rs", 0) for t in state["closed_trades"])
 
@@ -1413,15 +1492,21 @@ def phase_eod(conn: sqlite3.Connection, skip_download: bool = False) -> dict[str
             "capital_rs": state["capital_rs"],
             "cash_rs": round(state["cash_rs"], 0),
             "invested_rs": round(invested_rs, 0),
-            "total_value_rs": round(state["cash_rs"] + invested_rs, 0),
+            "liquid_etf_rs": liq_val_rs,
+            "gold_etf_rs": gold_val_rs,
+            "mf_invested_rs": mf_val_rs,
+            "mf_target_rs": round(state["capital_rs"] * MF_TARGET_PCT / 100.0, 0),
+            "total_value_rs": round(state["cash_rs"] + invested_rs + liq_val_rs + gold_val_rs + mf_val_rs, 0),
             "running_pnl_rs": round(running_pnl, 0),
             "realized_pnl_rs": round(realized_pnl, 0),
             "open_count": len(state["open_positions"]),
             "max_positions": MAX_POSITIONS,
+            "treasury_enabled": bool(state.get("treasury_enabled", True)),
             "ai_enabled": bool(os.environ.get("GEMINI_API_KEY")),
             "kite_token_ready": _kite_token_valid_today(),
             "kite_login_url": f"https://kite.zerodha.com/connect/login?v=3&api_key={os.environ.get('KITE_API_KEY', '').strip()}" if os.environ.get("KITE_API_KEY", "").strip() else None,
         },
+        "treasury": tr,
         "open_positions": list(state["open_positions"].values()),
         "pending_orders": state["pending_orders"],
         "shortlist": shortlist[:35],
@@ -1554,6 +1639,12 @@ def phase_exec() -> None:
             executed_msgs.append(f"⏭ SKIPPED BUY {sym}: gapped +{gap_pct:.1f}% (>+{NO_CHASE_GAP_PCT}% no-chase guard)")
             continue
         alloc = min(float(o["target_rs"]), MAX_ORDER_RS, state["cash_rs"])
+        if state["mode"] == "AUTO" and kite:
+            live_bal = kite.get_equity_live_balance()
+            if live_bal is not None and live_bal < alloc:
+                o["status"] = "SKIPPED_INTRADAY_MARGIN_GUARD"
+                executed_msgs.append(f"🛡️ SKIPPED BUY {sym}: Kite live balance ₹{live_bal:,.0f} < ₹{alloc:,.0f} (protecting intraday margin)")
+                continue
         qty = int(alloc // ltp)
         if qty < 1 or qty * ltp > MAX_ORDER_RS:
             o["status"] = "SKIPPED_CASH"
@@ -1593,10 +1684,151 @@ def phase_exec() -> None:
         print("\n".join(executed_msgs), flush=True)
 
 
+# ---------------------------------------------------------------------------
+# Agent 7: Fund Manager & Treasury Agent (09:20 Pre-Exec & 09:35 Post-Exec)
+# Strictly ring-fenced inside state["capital_rs"] — NEVER touches intraday funds
+# ---------------------------------------------------------------------------
+def phase_treasury_pre() -> None:
+    """09:20 IST: Auto-liquidate LIQUIDCASE (80% instant Zerodha credit) if 09:25 stock BUYs need cash."""
+    if now_ist().weekday() >= 5:
+        return
+    state = load_state()
+    poll_ords_commands(state)
+    if state["mode"] == "PAUSED" or not state.get("treasury_enabled", True):
+        return
+
+    queued_buys = [o for o in state.get("pending_orders", []) if o.get("status") == "QUEUED" and o.get("side") == "BUY"]
+    if not queued_buys:
+        return
+
+    needed_rs = sum(min(float(o.get("target_rs", 0)), MAX_ORDER_RS) for o in queued_buys[:MAX_NEW_BUYS_PER_DAY])
+    shortfall = needed_rs - float(state.get("cash_rs", 0.0))
+    if shortfall <= 500:
+        return
+
+    tr = state["treasury"]
+    liq = tr["liquid_etf"]
+    if liq["qty"] <= 0:
+        return
+
+    kite = get_kite_client() if state["mode"] == "AUTO" else None
+    if state["mode"] == "AUTO" and kite is None:
+        return
+
+    ltps = kite.get_ltp([LIQUID_ETF]) if kite else {LIQUID_ETF: liq.get("last_px") or 100.0}
+    px = ltps.get(LIQUID_ETF) or liq.get("last_px") or 0.0
+    if px <= 0:
+        return
+
+    # Sell shortfall / 0.80 so Zerodha's 80% instant credit covers 09:25 stock buys
+    sell_qty = min(int(liq["qty"]), int(math.ceil((shortfall / 0.80) / px)))
+    if sell_qty < 1:
+        return
+
+    limit_px = round(px * 0.9985, 2)
+    oid = kite.place_cnc_limit(LIQUID_ETF, "SELL", sell_qty, limit_px, tag="QR_TR_LIQ_SELL") if (state["mode"] == "AUTO" and kite) else f"PAPER-LIQ-SELL-{int(time.time())}"
+    proceeds = round(sell_qty * px, 2)
+    liq["qty"] = int(liq["qty"]) - sell_qty
+    liq["last_px"] = px
+    state["cash_rs"] = round(float(state["cash_rs"]) + proceeds, 2)
+    tr["last_sweep_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
+    atomic_write_json(STATE_PATH, state)
+    msg = f"💼 Agent 7 (09:20 Pre-Exec): Sold {sell_qty} {LIQUID_ETF} @ ₹{px:.2f} (₹{proceeds:,.0f}) to fund 09:25 stock buys [{oid}]"
+    print(msg, flush=True)
+    send_telegram(msg)
+
+
+def phase_treasury_post() -> None:
+    """09:35 IST: Deploy 20% Direct Mutual Fund tranche + sweep idle Invest AI cash into LIQUIDCASE / GOLDBEES."""
+    if now_ist().weekday() >= 5:
+        return
+    state = load_state()
+    poll_ords_commands(state)
+    if state["mode"] == "PAUSED" or not state.get("treasury_enabled", True):
+        print("09:35 treasury: paused or treasury disabled.", flush=True)
+        return
+
+    kite = get_kite_client() if state["mode"] == "AUTO" else None
+    if state["mode"] == "AUTO" and kite is None:
+        print("09:35 treasury: Kite token not set today — skipping.", flush=True)
+        return
+
+    # Check regime from latest snapshot
+    regime_bull = True
+    snap_p = DATA_DIR / "latest_snapshot.json"
+    if snap_p.exists():
+        try:
+            regime_bull = bool(json.loads(snap_p.read_text(encoding="utf-8")).get("regime", {}).get("bull", True))
+        except Exception:
+            pass
+
+    tr = state["treasury"]
+    mf = tr["mf"]
+    liq = tr["liquid_etf"]
+    gold = tr["gold_etf"]
+    actions = []
+
+    live_bal = kite.get_equity_live_balance() if (state["mode"] == "AUTO" and kite) else None
+
+    # 1. Direct Mutual Fund 20% Allocation (Zerodha Coin /mf/orders)
+    mf_target_rs = round(float(state["capital_rs"]) * MF_TARGET_PCT / 100.0, 0)
+    mf_gap = mf_target_rs - float(mf.get("invested_rs", 0.0))
+    if mf_gap >= 5000.0 and float(state["cash_rs"]) >= 6000.0:
+        tranche = min(mf_gap, MF_MAX_TRANCHE_RS, float(state["cash_rs"]) - CASH_BUFFER_RS)
+        tranche = math.floor(tranche / 1000.0) * 1000.0  # clean ₹1,000 multiples
+        if tranche >= 1000.0 and (live_bal is None or live_bal >= tranche):
+            oid = kite.place_mf_buy(mf.get("isin", MF_ISIN), tranche, tag="QR_INV_MF") if (state["mode"] == "AUTO" and kite) else f"PAPER-MF-{int(time.time())}"
+            state["cash_rs"] = round(float(state["cash_rs"]) - tranche, 2)
+            mf["invested_rs"] = round(float(mf.get("invested_rs", 0.0)) + tranche, 2)
+            mf.setdefault("orders", []).append({"date": now_ist().date().isoformat(), "amount_rs": tranche, "order_id": oid})
+            if live_bal is not None:
+                live_bal -= tranche
+            actions.append(f"🏦 Direct MF BUY: {mf.get('name', MF_NAME)} ₹{tranche:,.0f} (Total MF ₹{mf['invested_rs']:,.0f} / ₹{mf_target_rs:,.0f}) [{oid}]")
+
+    # 2. Idle Cash Sweep into LIQUIDCASE (Bull: 100% Liquid | Bear: 70% Liquid + 30% GOLDBEES)
+    excess = float(state["cash_rs"]) - CASH_BUFFER_RS
+    if excess >= 5000.0:
+        etf_syms = [LIQUID_ETF] if regime_bull else [LIQUID_ETF, GOLD_ETF]
+        ltps = kite.get_ltp(etf_syms) if kite else {LIQUID_ETF: 100.0, GOLD_ETF: 80.0}
+        allocs = [(LIQUID_ETF, liq, excess)] if regime_bull else [(LIQUID_ETF, liq, excess * 0.70), (GOLD_ETF, gold, excess * 0.30)]
+        for sym, bucket, amt in allocs:
+            px = ltps.get(sym)
+            if not px or px <= 0:
+                continue
+            qty = int(amt // px)
+            cost = round(qty * px, 2)
+            if qty < 1 or cost < 2000.0:
+                continue
+            if live_bal is not None and live_bal < cost:
+                actions.append(f"🛡️ Skipped {sym} sweep (Kite live bal ₹{live_bal:,.0f} < ₹{cost:,.0f})")
+                continue
+            limit_px = round(px * 1.0015, 2)
+            oid = kite.place_cnc_limit(sym, "BUY", qty, limit_px, tag="QR_TR_SWEEP") if (state["mode"] == "AUTO" and kite) else f"PAPER-ETF-{int(time.time())}"
+            old_qty = int(bucket.get("qty", 0))
+            old_avg = float(bucket.get("avg_px", 0.0))
+            new_qty = old_qty + qty
+            bucket["avg_px"] = round(((old_qty * old_avg) + cost) / new_qty, 2)
+            bucket["qty"] = new_qty
+            bucket["last_px"] = px
+            state["cash_rs"] = round(float(state["cash_rs"]) - cost, 2)
+            if live_bal is not None:
+                live_bal -= cost
+            actions.append(f"💧 Swept {qty} {sym} @ ₹{px:.2f} (₹{cost:,.0f}) [{oid}]")
+
+    if actions:
+        tr["last_sweep_ist"] = now_ist().strftime("%Y-%m-%d %H:%M IST")
+        atomic_write_json(STATE_PATH, state)
+        msg = f"💼 Agent 7 (Fund Manager · 09:35 Sweep · {'BULL' if regime_bull else 'BEAR'}):\n" + "\n".join(actions) + f"\nRemaining Free Cash: ₹{state['cash_rs']:,.0f}"
+        print(msg, flush=True)
+        send_telegram(msg)
+    else:
+        print(f"09:35 treasury: no sweep needed (free cash ₹{state['cash_rs']:,.0f}).", flush=True)
+
+
 def main() -> None:
     load_env_file(ENV_PATH)
     parser = argparse.ArgumentParser(description="Quant Radar NSE Investment Committee & Kite CNC Auto-Executor")
-    parser.add_argument("--phase", choices=["eod", "exec", "token", "status"], required=True)
+    parser.add_argument("--phase", choices=["eod", "exec", "treasury_pre", "treasury_post", "token", "status"], required=True)
     parser.add_argument("--skip-download", action="store_true", help="Skip NSE download and scan existing DB")
     args = parser.parse_args()
 
@@ -1608,6 +1840,10 @@ def main() -> None:
             phase_eod(conn, skip_download=args.skip_download)
         elif args.phase == "exec":
             phase_exec()
+        elif args.phase == "treasury_pre":
+            phase_treasury_pre()
+        elif args.phase == "treasury_post":
+            phase_treasury_post()
         elif args.phase == "token":
             st = load_state()
             applied = poll_ords_commands(st)

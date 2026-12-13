@@ -14,6 +14,8 @@ const ALLOWED_ACTIONS = new Set([
   "CLOSE_POSITION",
   "KILL_ALL",
   "SET_KITE_REQUEST_TOKEN",
+  "SET_CAPITAL_BUDGET",
+  "TOGGLE_TREASURY",
 ]);
 
 export async function POST(req: NextRequest) {
@@ -28,11 +30,15 @@ export async function POST(req: NextRequest) {
     }
     const symbol = body?.symbol ? String(body.symbol).toUpperCase().replace(/[^A-Z0-9&-]/g, "") : "";
     const requestToken = body?.request_token ? String(body.request_token).trim().slice(0, 512) : "";
+    const amountRs = body?.amount_rs !== undefined ? Number(body.amount_rs) : undefined;
     if ((action === "CLOSE_POSITION" || action === "SKIP_SYMBOL") && !symbol) {
       return NextResponse.json({ error: `${action} requires symbol` }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
     if (action === "SET_KITE_REQUEST_TOKEN" && !requestToken) {
       return NextResponse.json({ error: "Paste Kite redirect URL or request_token" }, { status: 400, headers: { "Cache-Control": "no-store" } });
+    }
+    if (action === "SET_CAPITAL_BUDGET" && (!Number.isFinite(amountRs) || (amountRs ?? 0) < 20000 || (amountRs ?? 0) > 50000000)) {
+      return NextResponse.json({ error: "Budget must be between ₹20,000 and ₹5,00,00,000" }, { status: 400, headers: { "Cache-Control": "no-store" } });
     }
 
     const signalsUrl = process.env.PANTHER_SIGNALS_URL;
@@ -60,6 +66,7 @@ export async function POST(req: NextRequest) {
       action,
       symbol: symbol || undefined,
       request_token: requestToken || undefined,
+      amount_rs: Number.isFinite(amountRs) ? amountRs : undefined,
       ts: Math.round(Date.now() / 1000),
       time: hmSec,
     };
