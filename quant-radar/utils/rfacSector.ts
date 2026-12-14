@@ -75,8 +75,10 @@ const rfacNum = (v: unknown): number | null =>
 const rfacMean = (vals: number[]): number | null =>
   vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
 
+const INDEX_SECTORS = new Set(['NIFTY 50', 'SENSEX', 'NIFTY MID SELECT']);
+
 export function buildRfacSectorScope(
-  snapshot: { cut?: string; time?: string; bull?: unknown[]; bear?: unknown[] },
+  snapshot: { cut?: string; time?: string; bull?: unknown[]; bear?: unknown[]; idx_pct?: Record<string, number> },
   mapping: Record<string, string[]> = sectorMap,
 ): RfacSectorBoard {
   const rows = new Map<string, RfacStockRow>();
@@ -96,7 +98,7 @@ export function buildRfacSectorScope(
       const o20 = rfacNum(r.rfac_o20);
       const denom = rfacNum(r.rfac_d);
       const price = rfacNum(r.c_close);
-      const move = rfacNum(r.mv);
+      const move = rfacNum(r.pdc_pct) ?? rfacNum(r.mv);
       const rawSide = typeof r.rfac_s === 'string' ? r.rfac_s.toUpperCase() : '';
       const direction: RfacDirection =
         rawSide === 'BULL' || rawSide === 'BEAR'
@@ -225,9 +227,15 @@ export function buildRfacSectorScope(
             a.symbol.localeCompare(b.symbol),
         )
         .slice(0, 5);
-      const sectorScore = top5Scored.length
-        ? top5Scored.reduce((sum, r) => sum + r.move! * r.rfac!, 0) / 10
+      const idxMap = snapshot.idx_pct && typeof snapshot.idx_pct === 'object' ? snapshot.idx_pct : null;
+      const idxScore = idxMap && INDEX_SECTORS.has(sec.toUpperCase())
+        ? rfacNum((idxMap as Record<string, unknown>)[sec.toUpperCase()])
         : null;
+      const sectorScore = idxScore !== null
+        ? idxScore
+        : top5Scored.length
+          ? top5Scored.reduce((sum, r) => sum + r.move! * r.rfac!, 0) / 10
+          : null;
       return {
         sec,
         sectorScore,
