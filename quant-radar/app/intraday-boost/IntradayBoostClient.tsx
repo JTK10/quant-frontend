@@ -101,6 +101,10 @@ type KairosSqzPayload = {
   skips_today: { hm: string; sym: string; play: string; reason: string }[];
   fund_manager?: {
     mode?: string;
+    ai_enabled?: boolean;
+    ai_model?: string;
+    ai_stance?: string;
+    ai_memo?: string;
     initial_capital_rs: number;
     equity_rs: number;
     realized_pnl_rs: number;
@@ -1130,10 +1134,13 @@ export default function IntradayBoostClient({
                 <section className="ib-ksqz-bar" aria-label="Kairos SQZ Paper Bot and Adaptive Fund Manager">
                   <div className="ib-ksqz-top">
                     <span className="ib-ksqz-title">
-                      🤖 KAIROS SQZ PAPER BOT <span className="ib-ksqz-tag">PAPER · 3D-SQZ + BEAR-TRAP</span>
+                      🤖 KAIROS SQZ PAPER BOT{" "}
+                      <span className="ib-ksqz-tag">
+                        {fm.ai_enabled ? "✨ GEMINI AI FUND MGR" : "PAPER"} · 3D-SQZ + BEAR-TRAP
+                      </span>
                     </span>
-                    <span className={`ib-ksqz-tier ${tierCls}`} title={fm.last_decision || ""}>
-                      Fund Mgr: {fm.tier} · {inr(fm.current_alloc_rs)}/trade
+                    <span className={`ib-ksqz-tier ${tierCls}`} title={fm.ai_memo || fm.last_decision || ""}>
+                      {fm.ai_enabled ? "✨ " : ""}{fm.tier} · {inr(fm.current_alloc_rs)}/trade
                     </span>
                     <div className="ib-ksqz-stats">
                       <span>Bankroll <b>{inr(fm.equity_rs)}</b></span>

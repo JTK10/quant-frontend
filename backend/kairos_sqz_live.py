@@ -38,6 +38,7 @@ HOME = Path(os.path.expanduser("~/ocelot"))
 DATA_DIR = HOME / "kairos_sqz_data"
 PALLAS_INPUT_DIR = Path("/home/ubuntu/pallas/input")
 TOKENS_PATH = HOME / "tokens.json"
+INVEST_ENV_PATH = Path("/home/ubuntu/invest-committee/private.env")
 
 SOURCE = "kairos_sqz"
 CAP = "KAIROS_SQZ"
@@ -84,6 +85,45 @@ def _upstox_token() -> str:
     return ""
 
 
+def _gemini_creds() -> tuple[str, str]:
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    model = os.environ.get("GEMINI_MODEL", "gemini-flash-lite-latest").strip() or "gemini-flash-lite-latest"
+    if not key and INVEST_ENV_PATH.exists():
+        try:
+            for line in INVEST_ENV_PATH.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line.startswith("GEMINI_API_KEY="):
+                    key = line.split("=", 1)[1].strip().strip('"').strip("'")
+                elif line.startswith("GEMINI_MODEL="):
+                    m = line.split("=", 1)[1].strip().strip('"').strip("'")
+                    if m:
+                        model = m
+        except Exception:
+            pass
+    return key, model
+
+
+async def _gemini_json_call(client: Any, prompt: str) -> Optional[dict[str, Any]]:
+    key, model = _gemini_creds()
+    if not key or client is None:
+        return None
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={urllib.parse.quote(key)}"
+    body = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.25, "responseMimeType": "application/json"},
+    }
+    try:
+        r = await client.post(url, json=body, timeout=9)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        txt = data["candidates"][0]["content"]["parts"][0]["text"]
+        parsed = json.loads(txt)
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
 class PaperFundManager:
     """Durable, self-compounding paper capital manager that scales allocation up on proven edge and down on drawdown."""
 
@@ -109,6 +149,10 @@ class PaperFundManager:
             "drawdown_pct": 0.0,
             "tier": "BASE_1X",
             "current_alloc_rs": BASE_ALLOC_RS,
+            "ai_enabled": bool(_gemini_creds()[0]),
+            "ai_model": _gemini_creds()[1],
+            "ai_stance": "CAUTIOUS_BASE",
+            "ai_memo": "Gemini AI Fund Manager armed — starts at ₹50,000/trade and dynamically scales up or down based on live trade edge and market regime.",
             "last_decision": "Initialized at ₹50,000/trade (10% of ₹5,00,000 paper bankroll).",
             "updated_at": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S IST"),
             "decisions": [],
@@ -212,12 +256,114 @@ class PaperFundManager:
         self.evaluate_allocation(f"Closed {trade.get('sym')} ({trade.get('play')}) ₹{pnl:+,.0f}")
         self.save()
 
+    def _clamp_alloc(self, proposed_rs: float) -> float:
+        eq = float(self.state["equity_rs"])
+        dd = float(self.state.get("drawdown_pct") or 0.0)
+        l_streak = int(self.state.get("loss_streak") or 0)
+        max_cap = 25_000.0 if (dd >= 8.0 or l_streak >= 3) else min(150_000.0, round(eq * 0.20, -2))
+        clamped = max(15_000.0, min(max_cap, float(proposed_rs)))
+        return float(round(clamped / 1000.0) * 1000.0)
+
+    async def ai_review_portfolio(self, client: Any, regime: Optional[dict], trigger_note: str) -> None:
+        """Gemini AI Fund Manager reviews live performance ledger & market regime to set next-trade capital allocation."""
+        key, model = _gemini_creds()
+        self.state["ai_enabled"] = bool(key)
+        self.state["ai_model"] = model
+        if not key or client is None:
+            return
+        st = self.state
+        prompt = (
+            "You are the Chief Fund Manager AI for an automated NSE F&O intraday ATM Call option paper-trading bot "
+            "(strategies: 3D-SQZ + BEAR-TRAP; base size ₹50,000 on ₹5,00,000 paper bankroll; hard risk range ₹15,000 to ₹1,50,000 per trade, max 20% of equity).\n"
+            "Review the bot's live ledger and today's 10:00 AM market regime, then decide the next per-trade paper capital allocation.\n"
+            "Scale UP (₹60k-₹1.5L) ONLY when realized P&L and profit factor prove live edge with low drawdown; keep ₹40k-₹50k when starting or mixed; cut to ₹20k-₹30k on chop/drawdown/losing streaks.\n"
+            "Return STRICT JSON with keys: "
+            "{\"alloc_rs\": number, \"stance\": \"AGGRESSIVE_SCALE\"|\"STEADY_COMPOUND\"|\"CAUTIOUS_BASE\"|\"DEFENSIVE_CUT\", \"memo\": \"concise 1-sentence fund manager rationale (max 140 chars)\"}.\n\n"
+            f"Trigger: {trigger_note}\n"
+            f"Ledger: equity=₹{st['equity_rs']:,.0f}, realized_pnl=₹{st['realized_pnl_rs']:+,.0f}, "
+            f"trades={st['total_trades']} (wins={st['wins']}, losses={st['losses']}), "
+            f"profit_factor={st['profit_factor']}, drawdown={st['drawdown_pct']}%, "
+            f"win_streak={st['win_streak']}, loss_streak={st['loss_streak']}\n"
+            f"Recent closed trades: {json.dumps(st.get('history', [])[:6])}\n"
+            f"Today 10AM Regime: {json.dumps(regime or {})}"
+        )
+        res = await _gemini_json_call(client, prompt)
+        if not res:
+            return
+        try:
+            raw_alloc = float(res.get("alloc_rs") or self.current_allocation())
+            alloc = self._clamp_alloc(raw_alloc)
+            stance = str(res.get("stance") or "CAUTIOUS_BASE").upper()[:24]
+            memo = str(res.get("memo") or "").strip()[:180]
+            st["current_alloc_rs"] = alloc
+            st["tier"] = f"AI:{stance}"
+            st["ai_stance"] = stance
+            if memo:
+                st["ai_memo"] = memo
+                st["last_decision"] = f"[Gemini AI] {memo}"
+            decs = st.setdefault("decisions", [])
+            decs.insert(0, {
+                "ts": datetime.now(IST).strftime("%Y-%m-%d %H:%M"),
+                "tier": st["tier"],
+                "alloc_rs": alloc,
+                "equity_rs": round(float(st["equity_rs"]), 2),
+                "pf": st["profit_factor"],
+                "dd_pct": st["drawdown_pct"],
+                "note": f"[Gemini AI] {memo or trigger_note}",
+            })
+            st["decisions"] = decs[:20]
+            self.save()
+        except Exception:
+            pass
+
+    async def ai_size_trade(
+        self,
+        client: Any,
+        sym: str,
+        play: str,
+        spot_px: float,
+        strike: float,
+        opt_ltp: float,
+        p_info: dict[str, Any],
+        m: dict[str, float],
+        regime: Optional[dict],
+    ) -> tuple[bool, float, str]:
+        """Pre-entry Gemini AI Fund Manager sizing & approval with hard risk guardrails (fails open to current_alloc_rs)."""
+        fallback_alloc = self.current_allocation()
+        key, _ = _gemini_creds()
+        if not key or client is None:
+            return True, fallback_alloc, "Quant baseline sizing"
+        st = self.state
+        prompt = (
+            "You are the Chief Fund Manager AI approving and sizing a single live PAPER ATM Call Option trade on NSE.\n"
+            "Decide whether to ALLOCATE or SKIP, and choose exact alloc_rs (between ₹15,000 and ₹1,50,000, max 20% equity).\n"
+            "Return STRICT JSON: {\"action\": \"ALLOCATE\"|\"SKIP\", \"alloc_rs\": number, \"reason\": \"1 short sentence (max 110 chars)\"}.\n\n"
+            f"Candidate: {sym} | Play={play} | Spot=₹{spot_px:.2f} | ATM Strike={strike}CE @ ₹{opt_ltp:.2f}\n"
+            f"Pre-Market 3D OI: CallWall=+{p_info.get('cw_dist')}% | PCR={p_info.get('pcr1')} | 3D_OvCE={p_info.get('d3_ov_ce')}% | 3D_PDH_CE={p_info.get('ce3_pdh')}% | 3D_PDH_PE={p_info.get('pe3_pdh')}%\n"
+            f"Live Intraday Flow: Vol/OI={m.get('vo', 0):.2f} | NearCE={m.get('nce_chg', 0):+.1f}% | NearPE={m.get('npe_chg', 0):+.1f}%\n"
+            f"10AM Regime: {json.dumps(regime or {})}\n"
+            f"Fund Ledger: equity=₹{st['equity_rs']:,.0f}, pnl=₹{st['realized_pnl_rs']:+,.0f}, PF={st['profit_factor']}, DD={st['drawdown_pct']}%, current_base=₹{fallback_alloc:,.0f}"
+        )
+        res = await _gemini_json_call(client, prompt)
+        if not res:
+            return True, fallback_alloc, "AI timeout — used base allocation"
+        action = str(res.get("action") or "ALLOCATE").upper()
+        reason = str(res.get("reason") or "AI approved").strip()[:120]
+        if action == "SKIP":
+            return False, 0.0, f"[Gemini AI SKIP] {reason}"
+        alloc = self._clamp_alloc(float(res.get("alloc_rs") or fallback_alloc))
+        return True, alloc, f"[Gemini AI] {reason}"
+
     def public_summary(self) -> dict[str, Any]:
         st = self.state
         n = int(st["total_trades"])
         wr = round((int(st["wins"]) / n * 100.0), 1) if n > 0 else 0.0
         return {
             "mode": st["mode"],
+            "ai_enabled": bool(st.get("ai_enabled", bool(_gemini_creds()[0]))),
+            "ai_model": st.get("ai_model") or _gemini_creds()[1],
+            "ai_stance": st.get("ai_stance") or "CAUTIOUS_BASE",
+            "ai_memo": st.get("ai_memo") or st.get("last_decision") or "",
             "initial_capital_rs": st["initial_capital_rs"],
             "equity_rs": st["equity_rs"],
             "realized_pnl_rs": st["realized_pnl_rs"],
@@ -655,6 +801,11 @@ class KairosSqzEngine:
                 del open_pos[sym]
                 self.state["closed_today"].append(closed)
                 self.fm.record_closed_trade(closed)
+                await self.fm.ai_review_portfolio(
+                    client,
+                    self.state.get("regime"),
+                    f"Closed {sym} ({closed['play']}) ₹{pnl_rs:+,.0f} ({exit_reason})",
+                )
 
         # 6. Compute current-cut option metrics & cross-sectional Vol/OI ranks
         cur_m: dict[str, dict[str, float]] = {}
@@ -785,8 +936,16 @@ class KairosSqzEngine:
                 if not atm:
                     continue
                 strike, raw_ltp = atm
+                approved, alloc_rs, ai_reason = await self.fm.ai_size_trade(
+                    client, sym, play, spot_px, strike, raw_ltp, p_info, cur_m[sym], self.state.get("regime")
+                )
+                if not approved or alloc_rs <= 0:
+                    self.state["skips_today"].append({
+                        "hm": cut_hm, "sym": sym, "play": play, "reason": ai_reason
+                    })
+                    self.state["taken_syms"].append(sym)
+                    continue
                 entry_opt_px = round(raw_ltp * (1.0 + ENTRY_SLIPPAGE), 2)
-                alloc_rs = self.fm.current_allocation()
                 qty = max(1, int(alloc_rs / entry_opt_px))
                 deployed_rs = round(qty * entry_opt_px, 0)
 
@@ -803,6 +962,7 @@ class KairosSqzEngine:
                     "alloc_rs": alloc_rs,
                     "deployed_rs": deployed_rs,
                     "fm_tier": self.fm.state["tier"],
+                    "ai_reason": ai_reason,
                     "cw_dist": p_info.get("cw_dist"),
                     "last_spot": round(spot_px, 2),
                     "last_opt_px": raw_ltp,
