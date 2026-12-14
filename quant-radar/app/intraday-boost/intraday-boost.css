@@ -1134,3 +1134,97 @@
   align-items: center;
   gap: 4px;
 }
+
+/* 10:00 AM Market Regime / No-Trade Day Banner */
+.ib-regime-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 9px;
+  border: 1px solid #223247;
+  background: rgba(15, 23, 36, 0.88);
+  font-size: 11px;
+}
+
+.ib-regime-bar.notrade {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: linear-gradient(90deg, rgba(136, 19, 55, 0.32), rgba(15, 23, 36, 0.92));
+}
+
+.ib-regime-bar.mixed {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: linear-gradient(90deg, rgba(120, 53, 15, 0.24), rgba(15, 23, 36, 0.92));
+}
+
+.ib-regime-bar.trend {
+  border-color: rgba(16, 185, 129, 0.42);
+  background: linear-gradient(90deg, rgba(6, 78, 59, 0.24), rgba(15, 23, 36, 0.92));
+}
+
+.ib-reg-badge {
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ib-reg-badge.notrade {
+  background: rgba(244, 63, 94, 0.22);
+  color: #fda4af;
+  border: 1px solid rgba(251, 113, 133, 0.5);
+}
+
+.ib-reg-badge.mixed {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fcd34d;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+.ib-reg-badge.trend {
+  background: rgba(16, 185, 129, 0.2);
+  color: #6ee7b7;
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+
+.ib-reg-sub {
+  color: #8293a9;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.ib-reg-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.ib-reg-pill {
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid #26364b;
+  background: #101927;
+  color: #cbd5e1;
+  cursor: help;
+}
+
+.ib-reg-pill.warn {
+  border-color: rgba(251, 113, 133, 0.42);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fecdd3;
+}
+
+.ib-reg-pill.ok {
+  border-color: rgba(52, 211, 153, 0.32);
+  background: rgba(16, 185, 129, 0.1);
+  color: #a7f3d0;
+}

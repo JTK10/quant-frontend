@@ -12,6 +12,7 @@ import { buildRfacSectorScope, type RfacStockRow } from "@/utils/rfacSector";
 import { mergeRfacLiveIntoSnap, type RfacLiveDoc } from "@/utils/rfacLiveMerge";
 import { SECTOR_MEMBERS } from "@/utils/sectorMembers";
 import { sessionPollingDelay } from "@/utils/sessionPolling";
+import type { MarketRegimePayload } from "@/utils/marketRegimeFeed";
 import type { Snap } from "@/app/rusty/RustyClient";
 import "./intraday-boost.css";
 
@@ -140,8 +141,62 @@ export default function IntradayBoostClient({
   const baseCut = cuts[active]?.[0] || "";
   const [liveDoc, setLiveDoc] = useState<RfacLiveDoc | null>(null);
   const [surgeData, setSurgeData] = useState<RvolSurgePayload | null>(null);
+  const [regimeData, setRegimeData] = useState<MarketRegimePayload | null>(null);
   const [showSurgeStrip, setShowSurgeStrip] = useState(true);
   const [surgeStripAPlusOnly, setSurgeStripAPlusOnly] = useState(false);
+
+  // Guarded 5-minute Market Regime (India VIX + Nifty 09:15-10:00 efficiency) fetch
+  useEffect(() => {
+    setRegimeData(null);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let ctrl: AbortController | null = null;
+    let dead = false;
+
+    const pull = async () => {
+      if (dead || document.hidden) return;
+      ctrl?.abort();
+      ctrl = new AbortController();
+      try {
+        const res = await fetch(`/api/market-regime?date=${encodeURIComponent(dateStr)}`, {
+          cache: "default",
+          signal: ctrl.signal,
+        });
+        if (!res.ok) return;
+        const j: MarketRegimePayload = await res.json();
+        if (!dead && j && j.date === dateStr) {
+          setRegimeData(j);
+        }
+      } catch {
+        // fail-open
+      }
+    };
+
+    const schedule = () => {
+      if (timer) clearTimeout(timer);
+      timer = null;
+      if (dead || document.hidden) return;
+      const delay = sessionPollingDelay(dateStr, 300_000);
+      if (delay !== 300_000) return;
+      timer = setTimeout(() => {
+        void pull().finally(schedule);
+      }, 300_000);
+    };
+
+    const onVis = () => {
+      if (!document.hidden) void pull();
+      schedule();
+    };
+
+    void pull();
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      dead = true;
+      if (timer) clearTimeout(timer);
+      ctrl?.abort();
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [dateStr]);
 
   // Guarded live RVOL Surge (5m confirmed + per-tick forming) polling
   useEffect(() => {
@@ -307,6 +362,58 @@ export default function IntradayBoostClient({
     }
     return buildRfacSectorScope(snap, SECTOR_MEMBERS);
   }, [snap, snapshotMissing, currentCut]);
+
+  const dayRegime = useMemo(() => {
+    // Use 10:00 IST snapshot breadth if available, else active snapshot breadth
+    const snap10 = cuts.find(([c]) => c >= "10:00")?.[1] ?? snap;
+    const b10 = snap10 && (Array.isArray(snap10.bull) || Array.isArray(snap10.bear))
+      ? buildRfacSectorScope(snap10, SECTOR_MEMBERS)
+      : board;
+    const nUp = b10.bulls.length;
+    const nDn = b10.bears.length;
+    const nTot = nUp + nDn;
+    const upPct = nTot > 0 ? Math.round((nUp / nTot) * 100) : null;
+    const breadthSplit = upPct !== null && upPct >= 42 && upPct <= 58;
+
+    const mktMed = finite(surgeData?.regime?.mkt_med) ? Number(surgeData?.regime?.mkt_med) : null;
+    const sqzCnt =
+      (surgeData?.squeeze?.confirmed?.length ?? 0) + (surgeData?.squeeze?.armed?.length ?? 0);
+    const dryTape = mktMed !== null && mktMed < 0.75 && sqzCnt === 0;
+
+    const vixPinned = Boolean(regimeData?.available && regimeData.vix.pinned);
+    const niftyChop = Boolean(regimeData?.available && regimeData.nifty.chop);
+
+    const hasAny = Boolean(regimeData?.available) || nTot > 0 || mktMed !== null;
+    if (!hasAny) return null;
+
+    const flags = [vixPinned, niftyChop, breadthSplit, dryTape].filter(Boolean).length;
+    const tier: "notrade" | "mixed" | "trend" =
+      flags >= 3 ? "notrade" : flags === 2 ? "mixed" : "trend";
+    const label =
+      tier === "notrade"
+        ? "NO-TRADE / CHOP DAY"
+        : tier === "mixed"
+          ? "SELECTIVE / MIXED"
+          : "TREND-FRIENDLY";
+
+    return {
+      tier,
+      label,
+      flags,
+      vixPinned,
+      niftyChop,
+      breadthSplit,
+      dryTape,
+      nUp,
+      nDn,
+      upPct,
+      mktMed,
+      sqzCnt,
+      vix: regimeData?.available ? regimeData.vix : null,
+      nifty: regimeData?.available ? regimeData.nifty : null,
+      windowComplete: Boolean(regimeData?.window_complete || cuts.some(([c]) => c >= "10:00")),
+    };
+  }, [cuts, snap, board, surgeData, regimeData]);
 
   const sectors = useMemo(
     () =>
@@ -916,6 +1023,57 @@ export default function IntradayBoostClient({
                 {selectedCut === null ? "Latest · auto" : "Jump to latest"}
               </button>
             </div>
+
+            {dayRegime && (
+              <div className={`ib-regime-bar ${dayRegime.tier}`} role="status" aria-label="10:00 AM Market Regime">
+                <span className={`ib-reg-badge ${dayRegime.tier}`}>
+                  {dayRegime.tier === "notrade" ? "🔴" : dayRegime.tier === "mixed" ? "🟡" : "🟢"}{" "}
+                  {dayRegime.label} ({dayRegime.flags}/4)
+                </span>
+                <span className="ib-reg-sub">
+                  {dayRegime.windowComplete ? "10:00 AM Regime" : "Pre-10:00 Live"}
+                </span>
+                <div className="ib-reg-pills">
+                  {dayRegime.vix && dayRegime.vix.latest !== null && (
+                    <span
+                      className={`ib-reg-pill ${dayRegime.vixPinned ? "warn" : "ok"}`}
+                      title="Flag 1: India VIX trapped within ±1.5% vs prior close at 10:00 AM (option-buyer theta pin)"
+                    >
+                      VIX {dayRegime.vix.latest.toFixed(2)} ({pct(dayRegime.vix.chg_latest_pct)})
+                      {dayRegime.vixPinned ? " · Pinned" : ""}
+                    </span>
+                  )}
+                  {dayRegime.nifty && dayRegime.nifty.efficiency !== null && (
+                    <span
+                      className={`ib-reg-pill ${dayRegime.niftyChop ? "warn" : "ok"}`}
+                      title={`Flag 2: Nifty 09:15–10:00 Efficiency < 0.25 or 09:15 bar ≥ 65% of morning range (09:15 share: ${dayRegime.nifty.first_bar_share_pct ?? "—"}%, AM range: ${dayRegime.nifty.am_range_pts ?? "—"} pts)`}
+                    >
+                      Nifty Eff {dayRegime.nifty.efficiency.toFixed(2)}
+                      {dayRegime.nifty.first_bar_share_pct !== null ? ` · 1stBar ${Math.round(dayRegime.nifty.first_bar_share_pct)}%` : ""}
+                      {dayRegime.niftyChop ? " · Chop" : ""}
+                    </span>
+                  )}
+                  {dayRegime.upPct !== null && (
+                    <span
+                      className={`ib-reg-pill ${dayRegime.breadthSplit ? "warn" : "ok"}`}
+                      title="Flag 3: F&O 10:00 AM breadth stuck between 42% and 58% UP (50/50 split)"
+                    >
+                      Breadth {dayRegime.upPct}% UP ({dayRegime.nUp}/{dayRegime.nDn})
+                      {dayRegime.breadthSplit ? " · Split" : ""}
+                    </span>
+                  )}
+                  {dayRegime.mktMed !== null && (
+                    <span
+                      className={`ib-reg-pill ${dayRegime.dryTape ? "warn" : "ok"}`}
+                      title="Flag 4: Median F&O RVOL < 0.75× normal AND 0 Squeeze runners armed/confirmed"
+                    >
+                      Vol {dayRegime.mktMed.toFixed(2)}× · SQZ {dayRegime.sqzCnt}
+                      {dayRegime.dryTape ? " · Dry" : ""}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="ib-cs-bar" role="group" aria-label="Clear-Sky 3-day and 5-day High/Low filter">
               <span className="ib-cs-title">Clear-Sky (No 3–5d Resistance):</span>
