@@ -10,14 +10,17 @@ import {
 } from "@/utils/chartWatchlist";
 import { buildRfacSectorScope, type RfacStockRow } from "@/utils/rfacSector";
 import { mergeRfacLiveIntoSnap, type RfacLiveDoc } from "@/utils/rfacLiveMerge";
-import { SECTOR_MEMBERS } from "@/utils/sectorMembers";
+
 import { sessionPollingDelay } from "@/utils/sessionPolling";
 import type { MarketRegimePayload } from "@/utils/marketRegimeFeed";
 import type { Snap } from "@/app/rusty/RustyClient";
 import "./intraday-boost.css";
+import "./tape.css";
+import { stockSector, TapeCommand, TapeRibbon, TapeTable, TAPE_SECTOR_MEMBERS, type TapeDirection, type TapeDrawer, type TapeRow } from "./tape-components";
+import { LayoutSwitch, NavigationToggle } from "./tape-shell";
 
 type Side = "bull" | "bear";
-type SortKey = "rfac" | "currRfac" | "move" | "oiBias" | "rvol" | "peakCut" | "pbCut" | "pbCount";
+type SortKey = "rfac" | "strength" | "move" | "oiBias" | "rvol" | "peakCut" | "pbCut" | "pbCount";
 type RfacBand = "ALL" | "GE1" | "GE15" | "GE2" | "EARLY";
 type ClearSkyMode = 0 | 3 | 5;
 type PullbackMode = 0 | 1 | 2; // 0=All, 1=Has Pullback (PB1+), 2=Fresh PB (<=15m)
@@ -374,7 +377,13 @@ export default function IntradayBoostClient({
   const isLive1m = Boolean(isLatest && liveDoc?.cut && currentCut === String(liveDoc.cut).slice(0, 5) && currentCut > baseCut);
   const snapshotMissing = !!snap && !Array.isArray(snap.bull) && !Array.isArray(snap.bear);
 
+  const [layout, setLayout] = useState<"unified" | "split">("unified");
+  const [tapeDrawer, setTapeDrawer] = useState<TapeDrawer>(null);
+  const [direction, setDirection] = useState<TapeDirection>("all");
+  const [tapeFilters, setTapeFilters] = useState<SideFilters>({...defaultFilters});
+  const compact = layout === "unified";
   const [search, setSearch] = useState("");
+
   const [showSectors, setShowSectors] = useState(true);
   const [selectedSector, setSelectedSector] = useState<string>("");
   const [filters, setFilters] = useState<Record<Side, SideFilters>>({
@@ -409,14 +418,14 @@ export default function IntradayBoostClient({
     if (!snap || snapshotMissing) {
       return { cut: currentCut, sectors: [], bulls: [], bears: [], all: [], unmapped: 0 };
     }
-    return buildRfacSectorScope(snap, SECTOR_MEMBERS);
+    return buildRfacSectorScope(snap, TAPE_SECTOR_MEMBERS);
   }, [snap, snapshotMissing, currentCut]);
 
   const dayRegime = useMemo(() => {
     // Use 10:00 IST snapshot breadth if available, else active snapshot breadth
-    const snap10 = cuts.find(([c]) => c >= "10:00")?.[1] ?? snap;
+    const snap10 = cuts.find(([c,s]) => c >= "10:00" && (s.bull || s.bear))?.[1] ?? snap;
     const b10 = snap10 && (Array.isArray(snap10.bull) || Array.isArray(snap10.bear))
-      ? buildRfacSectorScope(snap10, SECTOR_MEMBERS)
+      ? buildRfacSectorScope(snap10, TAPE_SECTOR_MEMBERS)
       : board;
     const nUp = b10.bulls.length;
     const nDn = b10.bears.length;
@@ -557,7 +566,7 @@ export default function IntradayBoostClient({
     return list.filter((s) => (s.cut || s.bar_hm) <= currentCut);
   }, [surgeData, isLatest, currentCut]);
 
-  const visibleFormingSurges = useMemo(() => (isLatest ? surgeData?.forming || [] : []), [surgeData, isLatest]);
+  const visibleFormingSurges = useMemo(() => isLatest ? surgeData?.forming || [] : [], [surgeData, isLatest]);
 
   const surgeBySym = useMemo(() => {
     const m = new Map<string, RvolSurgeItem>();
@@ -585,18 +594,21 @@ export default function IntradayBoostClient({
     return pm !== null && currentCutMin - pm >= 0 && currentCutMin - pm <= 15;
   };
 
+  const scores = useMemo(() => new Map(board.sectors.map(s => [s.sec,s.sectorScore ?? s.netRfac])),[board.sectors]);
+  const strengthOf = (r:RfacStockRow) => scores.get(stockSector(r.symbol,selectedSector) ?? "") ?? null;
   const sortValue = (r: RfacStockRow, key: SortKey): number | null => {
     if (key === "peakCut") return cutToMin(r.peakCut);
     if (key === "pbCut") return r.pbCount > 0 ? cutToMin(r.pbCut) : null;
     if (key === "pbCount") return r.pbCount > 0 ? r.pbCount : null;
+    if (key === "strength") return strengthOf(r);
     const v = r[key];
     return finite(v) ? v : null;
   };
 
-  const filterRows = (source: RfacStockRow[], side: Side) => {
-    const f = filters[side];
+  const filterRows = (source: RfacStockRow[], side: Side, override?: SideFilters) => {
+    const f = override ?? filters[side];
     const q = search.trim().toUpperCase();
-    const sectorSet = selectedSector ? new Set(SECTOR_MEMBERS[selectedSector] || []) : null;
+    const sectorSet = selectedSector ? new Set(TAPE_SECTOR_MEMBERS[selectedSector] || []) : null;
     // When Clear-Sky (3D+ or 5D), No-OB, or Pullback filter is active, evaluate across ALL active stocks so
     // gap-ups or triggered pullbacks aren't hidden by a tiny dip below 09:20 open.
     const pool = f.clearSky > 0 || f.noOb || f.pullback > 0 || f.surgeOnly || f.squeezeOnly ? board.all : source;
@@ -644,8 +656,8 @@ export default function IntradayBoostClient({
       });
   };
 
-  const bullRows = useMemo(() => filterRows(board.bulls, "bull"), [board.all, board.bulls, filters, search, selectedSector, surgeBySym]);
-  const bearRows = useMemo(() => filterRows(board.bears, "bear"), [board.all, board.bears, filters, search, selectedSector, surgeBySym]);
+  const bullRows = useMemo(() => filterRows(board.bulls, "bull"), [board.all, board.bulls, filters, search, selectedSector, surgeBySym, squeezeBySym, scores, currentCut]);
+  const bearRows = useMemo(() => filterRows(board.bears, "bear"), [board.all, board.bears, filters, search, selectedSector, surgeBySym, squeezeBySym, scores, currentCut]);
   const boostedBulls = useMemo(() => board.bulls.filter((r) => (r.rfac ?? 0) >= 1.5).length, [board.bulls]);
   const boostedBears = useMemo(() => board.bears.filter((r) => (r.rfac ?? 0) >= 1.5).length, [board.bears]);
   const clearCounts = useMemo(
@@ -751,7 +763,7 @@ export default function IntradayBoostClient({
               <option value="rfac">Sort: R.Fac</option>
               <option value="pbCut">Sort: PB Time</option>
               <option value="pbCount">Sort: PB Count</option>
-              <option value="currRfac">Sort: Curr R.Fac</option>
+              <option value="strength">Sector strength</option>
               <option value="move">Sort: Move %</option>
               <option value="oiBias">Sort: OI Bias</option>
               <option value="rvol">Sort: RVOL</option>
@@ -779,8 +791,8 @@ export default function IntradayBoostClient({
                   </button>
                 </th>
                 <th className="num">
-                  <button type="button" className={`sort ${f.sort === "currRfac" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "currRfac", descending: f.sort === "currRfac" ? !f.descending : true })}>
-                    Curr{f.sort === "currRfac" ? (f.descending ? " ↓" : " ↑") : ""}
+                  <button type="button" className={`sort ${f.sort === "strength" ? "selected" : ""}`} onClick={() => updateFilter(side, { sort: "strength", descending: f.sort === "strength" ? !f.descending : true })}>
+                    Strength{f.sort === "strength" ? (f.descending ? " ↓" : " ↑") : ""}
                   </button>
                 </th>
                 <th className="num">
@@ -882,7 +894,7 @@ export default function IntradayBoostClient({
                         <span className={`rfac-pill ${rfClass}`}>{fmt(r.rfac)}</span>
                       </td>
                       <td className="num">
-                        <span className="muted-val">{fmt(r.currRfac)}</span>
+                        <span className={(strengthOf(r)??0)>=0?"tape-up":"tape-down"} title={stockSector(r.symbol,selectedSector)}>{fmt(strengthOf(r),true)}</span>
                         {r.stale && <span className="stale-tag" title="Price reversed sharply off R.Fac peak">STALE</span>}
                       </td>
                       <td className="num">
@@ -994,15 +1006,59 @@ export default function IntradayBoostClient({
     );
   };
 
+  const patchTape = (patch:Partial<SideFilters>) => setTapeFilters(f=>({...f,...patch}));
+  const visibleBot = surgeData?.kairos_sqz &&
+    (isLatest || !surgeData.kairos_sqz.cut || !currentCut || surgeData.kairos_sqz.cut <= currentCut) ? surgeData.kairos_sqz : null;
+  const tapeBySymbol = new Map<string,TapeRow>();
+  if (compact) {
+    for (const side of ["bull","bear"] as const) {
+      for (const row of filterRows(side==="bull"?board.bulls:board.bears,side,{...tapeFilters,pdBroken:false})) {
+        if (tapeFilters.pdBroken && (row.pdhPdlBroken!=="YES" || row.levelSource!==(side==="bull"?"PDH":"PDL"))) continue;
+        const previous=tapeBySymbol.get(row.symbol);
+        if (!previous || row.direction.toLowerCase()===side) tapeBySymbol.set(row.symbol,{row,side,sector:stockSector(row.symbol,selectedSector),strength:strengthOf(row)});
+      }
+    }
+  }
+  const tapeAll=[...tapeBySymbol.values()];
+  const tapeCounts={all:tapeAll.length,bull:tapeAll.filter(v=>v.side==="bull").length,bear:tapeAll.filter(v=>v.side==="bear").length};
+  const tapeRows=tapeAll.filter(v=>direction==="all"||v.side===direction).sort((a,b)=>{
+    const av=sortValue(a.row,tapeFilters.sort),bv=sortValue(b.row,tapeFilters.sort);
+    if (av===null) return bv===null?a.row.symbol.localeCompare(b.row.symbol):1;
+    if (bv===null) return -1;
+    return (tapeFilters.descending?bv-av:av-bv)||a.row.symbol.localeCompare(b.row.symbol);
+  });
+  const sectorNames=[...new Set([...Object.keys(TAPE_SECTOR_MEMBERS),...(selectedSector?[selectedSector]:[])])].sort();
+  const regimeSummary=dayRegime?{
+    tier:dayRegime.tier, flags:dayRegime.flags,label:dayRegime.label,
+    tip:[
+      "10:00 AM regime · "+dayRegime.label,
+      "VIX "+fmt(dayRegime.vix?.latest)+" · "+(dayRegime.vixPinned?"pinned":"not pinned"),
+      "Nifty efficiency "+fmt(dayRegime.nifty?.efficiency)+" · "+(dayRegime.niftyChop?"chop":"no chop"),
+      "Breadth "+(dayRegime.upPct===null?"—":dayRegime.upPct+"% up ("+dayRegime.nUp+"/"+dayRegime.nDn+")"),
+      "Dry tape "+(dayRegime.dryTape?"yes":"no")+" · Volume median "+fmt(dayRegime.mktMed)+"×",
+    ].join("\n"),
+  }:null;
+
   return (
-    <div className="ib-view">
+    <div className={compact?"ib-view tape-view":"ib-view tape-split"} onKeyDown={e=>{
+      if(e.key==="Escape" && tapeDrawer) setTapeDrawer(null);
+    }}>
       <main className="ib-app">
+        {compact ? <TapeCommand
+          cuts={cuts.map(([cut])=>cut)} active={active} currentCut={currentCut} selectedCut={selectedCut} select={chooseCut}
+          controls={controls} regime={currentCut>="10:00"?regimeSummary:null} boostedBulls={boostedBulls} boostedBears={boostedBears}
+          drawer={tapeDrawer} setDrawer={setTapeDrawer} surgeCount={visibleFormingSurges.length+visibleConfirmedSurges.length}
+          fundManager={visibleBot?.fund_manager ?? null} dateStr={dateStr} isLive={isLive1m || (isLatest && !!currentCut && sessionPollingDelay(dateStr,60000)===60000)}
+          onSectorDetails={()=>setShowSectorDetails(true)}
+        /> : (
         <header className="ib-top">
+          <NavigationToggle/>
           <div className="ib-logo">⚡</div>
           <div>
             <h1 className="ib-brand">INTRADAY BOOST</h1>
           </div>
           <div className="ib-top-right">
+            <LayoutSwitch layout={layout} select={setLayout}/>
             <div className="ib-date">{dateStr}</div>
             <div className="production-controls">{controls}</div>
             <button
@@ -1022,6 +1078,8 @@ export default function IntradayBoostClient({
           </div>
         </header>
 
+        )}
+
         {status && (
           <div role="status" className="ib-status">
             {status}
@@ -1032,6 +1090,7 @@ export default function IntradayBoostClient({
           <div className="ib-loading">{emptyMessage || "No Intraday Boost snapshots published for this date yet."}</div>
         ) : (
           <>
+            {!compact && <>
             <div className="ib-toolbar">
               <div className="timebox">
                 <span className="cut-label">Snapshot</span>
@@ -1124,8 +1183,10 @@ export default function IntradayBoostClient({
               </div>
             )}
 
-            {surgeData?.kairos_sqz?.fund_manager && (() => {
-              const ks = surgeData.kairos_sqz;
+            </>}
+            <div id="tape-kairos-panel" className={compact?"tape-drawer":undefined} hidden={compact && tapeDrawer!=="kairos"}>
+            {visibleBot?.fund_manager && (() => {
+              const ks = visibleBot;
               const fm = ks.fund_manager!;
               const pnl = fm.realized_pnl_rs || 0;
               const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
@@ -1179,6 +1240,9 @@ export default function IntradayBoostClient({
               );
             })()}
 
+              {compact && tapeDrawer==="kairos" && !visibleBot?.fund_manager && <div className="tape-drawer-empty">No Kairos SQZ report at this cut.</div>}
+            </div>
+            {!compact && <>
             <div className="ib-cs-bar" role="group" aria-label="Clear-Sky 3-day and 5-day High/Low filter">
               <span className="ib-cs-title">Clear-Sky (No 3–5d Resistance):</span>
               <button
@@ -1263,6 +1327,8 @@ export default function IntradayBoostClient({
               </span>
             </div>
 
+            </>}
+            <div id="tape-surge-panel" className={compact?"tape-drawer":undefined} hidden={compact && tapeDrawer!=="surge"}>
             {(visibleFormingSurges.length > 0 || visibleConfirmedSurges.length > 0 || surgeData?.regime?.live_p97) && (
               <section className="ib-surge-strip" aria-label="Live Dynamic RVOL Surge Tape">
                 <div className="ib-surge-head">
@@ -1395,7 +1461,10 @@ export default function IntradayBoostClient({
               </section>
             )}
 
-            {showSectors && (
+              {compact && tapeDrawer==="surge" && !visibleFormingSurges.length && !visibleConfirmedSurges.length && !surgeData?.regime?.live_p97
+                && <div className="tape-drawer-empty">No RVOL surges at this cut.</div>}
+            </div>
+            {!compact && showSectors && (
               <div className="ib-sector-strip" aria-label="Sector Scope based on R.Fac">
                 <div className="ib-sector-title">
                   SECTOR SCOPE
@@ -1443,10 +1512,21 @@ export default function IntradayBoostClient({
               </div>
             )}
 
+            {compact ? <>
+              <TapeRibbon filters={tapeFilters} patch={patchTape} direction={direction} setDirection={setDirection}
+                counts={tapeCounts} sectors={sectorNames} sector={selectedSector} setSector={setSelectedSector}
+                search={search} setSearch={setSearch} toSplit={()=>{if(selectedSector && !TAPE_SECTOR_MEMBERS[selectedSector]) setSelectedSector("");setLayout("split");}}/>
+              <TapeTable rows={tapeRows} sort={tapeFilters.sort} descending={tapeFilters.descending}
+                setSort={key=>patchTape({sort:key,descending:key===tapeFilters.sort?!tapeFilters.descending:true})}
+                squeezes={squeezeBySym} surges={surgeBySym} watchlist={watchlist}
+                onWatch={symbol=>setWatchlist(addChartWatchlistSymbol(symbol))} isFresh={isFreshPb}/>
+            </> : (
             <div className="ib-boards">
               {renderBoard("bull", bullRows, board.bulls.length, boostedBulls)}
               {renderBoard("bear", bearRows, board.bears.length, boostedBears)}
             </div>
+
+            )}
 
             <footer className="ib-foot">
               <span>
