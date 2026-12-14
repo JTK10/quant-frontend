@@ -73,6 +73,49 @@ type RvolSurgeItem = {
   status?: "FORMING" | "CONFIRMED";
 };
 
+type KairosSqzPosition = {
+  sym: string;
+  play: string;
+  entry_hm: string;
+  exit_hm?: string;
+  strike: number;
+  entry_opt_px: number;
+  last_opt_px?: number;
+  exit_opt_px?: number;
+  qty: number;
+  alloc_rs: number;
+  mtm_pct?: number;
+  mtm_rs?: number;
+  pnl_rs?: number;
+  pnl_pct?: number;
+  exit_reason?: string;
+  status: "OPEN" | "CLOSED";
+};
+
+type KairosSqzPayload = {
+  cut?: string | null;
+  regime?: { chop_skip?: boolean; note?: string } | null;
+  watchlist?: { coiled_3d_count?: number; bear_trap_count?: number; armed_sqz?: string[] } | null;
+  open_positions: KairosSqzPosition[];
+  closed_today: KairosSqzPosition[];
+  skips_today: { hm: string; sym: string; play: string; reason: string }[];
+  fund_manager?: {
+    mode?: string;
+    initial_capital_rs: number;
+    equity_rs: number;
+    realized_pnl_rs: number;
+    total_trades: number;
+    wins: number;
+    losses: number;
+    win_rate_pct: number;
+    profit_factor: number;
+    drawdown_pct: number;
+    tier: string;
+    current_alloc_rs: number;
+    last_decision?: string;
+  } | null;
+};
+
 type RvolSurgePayload = {
   date?: string;
   ts?: number;
@@ -81,6 +124,7 @@ type RvolSurgePayload = {
   forming: RvolSurgeItem[];
   forming_meta?: { bar_hm?: string; at?: string; elapsed?: number; secs_left?: number; live_p97?: number } | null;
   squeeze?: { armed: SqueezeItem[]; confirmed: SqueezeItem[] } | null;
+  kairos_sqz?: KairosSqzPayload | null;
 };
 
 const defaultFilters: SideFilters = {
@@ -225,6 +269,7 @@ export default function IntradayBoostClient({
             forming: Array.isArray(j.forming) ? j.forming : [],
             forming_meta: j.forming_meta || null,
             squeeze: j.squeeze || null,
+            kairos_sqz: j.kairos_sqz || null,
           });
         }
       } catch {
@@ -1074,6 +1119,58 @@ export default function IntradayBoostClient({
                 </div>
               </div>
             )}
+
+            {surgeData?.kairos_sqz?.fund_manager && (() => {
+              const ks = surgeData.kairos_sqz;
+              const fm = ks.fund_manager!;
+              const pnl = fm.realized_pnl_rs || 0;
+              const inr = (n: number) => `₹${Math.round(n).toLocaleString("en-IN")}`;
+              const tierCls = fm.tier.startsWith("DEFENSIVE") ? "def" : fm.tier === "BASE_1X" ? "base" : "scale";
+              return (
+                <section className="ib-ksqz-bar" aria-label="Kairos SQZ Paper Bot and Adaptive Fund Manager">
+                  <div className="ib-ksqz-top">
+                    <span className="ib-ksqz-title">
+                      🤖 KAIROS SQZ PAPER BOT <span className="ib-ksqz-tag">PAPER · 3D-SQZ + BEAR-TRAP</span>
+                    </span>
+                    <span className={`ib-ksqz-tier ${tierCls}`} title={fm.last_decision || ""}>
+                      Fund Mgr: {fm.tier} · {inr(fm.current_alloc_rs)}/trade
+                    </span>
+                    <div className="ib-ksqz-stats">
+                      <span>Bankroll <b>{inr(fm.equity_rs)}</b></span>
+                      <span className={pnl >= 0 ? "pos" : "neg"}>
+                        P&amp;L <b>{pnl >= 0 ? "+" : ""}{inr(pnl)}</b>
+                      </span>
+                      <span>Trades <b>{fm.wins}/{fm.total_trades}</b> ({fm.win_rate_pct.toFixed(0)}%)</span>
+                      <span>PF <b>{fm.profit_factor.toFixed(2)}</b></span>
+                      <span>DD <b>{fm.drawdown_pct.toFixed(1)}%</b></span>
+                      {ks.regime?.chop_skip && <span className="chop-tag">10AM CHOP GUARD ON</span>}
+                    </div>
+                  </div>
+                  <div className="ib-ksqz-sub">
+                    <span>
+                      Watchlist: {ks.watchlist?.coiled_3d_count ?? 0} Coiled · {ks.watchlist?.bear_trap_count ?? 0} Bear-Trap
+                      {" · "}Open: {ks.open_positions.length} · Closed today: {ks.closed_today.length}
+                      {ks.skips_today.length > 0 ? ` · Chop-skipped: ${ks.skips_today.length}` : ""}
+                    </span>
+                    {fm.last_decision && <span className="ib-ksqz-dec">{fm.last_decision}</span>}
+                  </div>
+                  {(ks.open_positions.length > 0 || ks.closed_today.length > 0) && (
+                    <div className="ib-ksqz-trades">
+                      {ks.open_positions.map((p) => (
+                        <span className="ib-ksqz-pos open" key={`o-${p.sym}`}>
+                          OPEN {p.entry_hm} <b>{p.sym}</b> {p.strike}CE ({p.play}) · Alloc {inr(p.alloc_rs)} · MTM {(p.mtm_rs ?? 0) >= 0 ? "+" : ""}{inr(p.mtm_rs ?? 0)} ({(p.mtm_pct ?? 0) >= 0 ? "+" : ""}{p.mtm_pct ?? 0}%)
+                        </span>
+                      ))}
+                      {ks.closed_today.map((p) => (
+                        <span className={`ib-ksqz-pos ${(p.pnl_rs ?? 0) >= 0 ? "win" : "loss"}`} key={`c-${p.sym}-${p.entry_hm}`}>
+                          CLOSED {p.entry_hm}→{p.exit_hm} <b>{p.sym}</b> {p.strike}CE ({p.play}) · {(p.pnl_rs ?? 0) >= 0 ? "+" : ""}{inr(p.pnl_rs ?? 0)} ({p.exit_reason})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
 
             <div className="ib-cs-bar" role="group" aria-label="Clear-Sky 3-day and 5-day High/Low filter">
               <span className="ib-cs-title">Clear-Sky (No 3–5d Resistance):</span>

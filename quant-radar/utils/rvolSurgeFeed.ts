@@ -108,9 +108,10 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
     const token = await getSharedOrdsToken();
     if (!signalsUrl || !token) throw new Error("R29 upstream unavailable");
     const sigDate = date.replace(/-/g, "");
-    const [confDoc, liveDoc] = await Promise.all([
+    const [confDoc, liveDoc, kairosSqzDoc] = await Promise.all([
       fetchLatestSrc(signalsUrl, token, sigDate, "rvol_surge"),
       isFormingWindow ? fetchLatestFormingBucket(signalsUrl, token, sigDate, ist.hh, ist.mm) : Promise.resolve(null),
+      fetchLatestSrc(signalsUrl, token, sigDate, "kairos_sqz").catch(() => null),
     ]);
 
     const confirmed = Array.isArray(confDoc?.confirmed) ? confDoc.confirmed : [];
@@ -138,6 +139,17 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
       on_deck,
       sectors,
       squeeze,
+      kairos_sqz: kairosSqzDoc
+        ? {
+            cut: kairosSqzDoc.cut || null,
+            regime: kairosSqzDoc.regime || null,
+            watchlist: kairosSqzDoc.watchlist || null,
+            open_positions: Array.isArray(kairosSqzDoc.open_positions) ? kairosSqzDoc.open_positions : [],
+            closed_today: Array.isArray(kairosSqzDoc.closed_today) ? kairosSqzDoc.closed_today : [],
+            skips_today: Array.isArray(kairosSqzDoc.skips_today) ? kairosSqzDoc.skips_today : [],
+            fund_manager: kairosSqzDoc.fund_manager || null,
+          }
+        : null,
     });
   });
 
