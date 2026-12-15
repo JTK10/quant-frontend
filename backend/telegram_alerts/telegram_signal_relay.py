@@ -262,6 +262,10 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
             continue
         if not sig.get('a_plus') or sig.get('ob_cnt') != 0:
             continue
+        bar_hm_chk = str(sig.get('bar_hm') or '').strip()[:5]
+        # After 12:30 IST (PM BONUS), only ping Telegram for strict PRIME Rs 10Cr+ setups
+        if bar_hm_chk > '12:30' and not sig.get('prime_10cr'):
+            continue
         sym = str(sig.get('sym') or '').strip().upper()
         side = str(sig.get('side') or '').strip().upper()
         bar_hm = str(sig.get('bar_hm') or '').strip()[:5]

@@ -35,7 +35,8 @@ PB_DIR = Path(os.environ.get("RUSTY_PB_DATA_DIR", "/home/ubuntu/ocelot/rusty_pul
 VM1_ACTIVE_BARS_URL = os.environ.get("VM1_ACTIVE_BARS_URL", "https://140.238.241.210.sslip.io/active-bars")
 
 WINDOW_START = "09:30"
-WINDOW_END = "12:30"
+MORNING_END = "12:30"
+WINDOW_END = "14:30"
 PCT_THRESHOLD = 97.0
 SURGE_MIN = 2.0
 BODY_MIN = 0.80
@@ -91,6 +92,7 @@ _state: dict[str, Any] = {
     "forming_meta": {},
     "on_deck": [],
     "sectors": [],
+    "squeeze": {"armed": [], "confirmed": []},
     "regime": {},
     "debug": {},
     "bar_hist": {},
@@ -226,6 +228,8 @@ def _load_day_state(day: str, root: Path = ROOT) -> None:
                     _state["on_deck"] = saved["on_deck"][:MAX_ON_DECK_ITEMS]
                 if isinstance(saved.get("sectors"), list):
                     _state["sectors"] = saved["sectors"][:15]
+                if isinstance(saved.get("squeeze"), dict):
+                    _state["squeeze"] = saved["squeeze"]
                 if isinstance(saved.get("debug"), dict):
                     _state["debug"] = saved["debug"]
         except Exception:
@@ -245,6 +249,7 @@ def _state_doc(day: str, now_ts: float | None = None) -> dict:
         "forming_meta": _state["forming_meta"],
         "on_deck": _state["on_deck"],
         "sectors": _state["sectors"],
+        "squeeze": _state["squeeze"],
         "debug": _state["debug"],
     }
 
@@ -886,6 +891,7 @@ def evaluate_bar_batch(
                         "sec_score": sec_score,
                         "prime_10cr": prime_10cr,
                         "aplus_10cr": aplus_10cr,
+                        "pm_bonus": bar_hm > MORNING_END,
                         "tier": tier,
                         "sl_px": sl_px,
                         "t1_px": t1_px,
@@ -1069,6 +1075,13 @@ def enrich_and_record(
     _state["forming"] = []
     _state["last_forming_sig"] = ""
 
+    # 2b. Fail-open 2-Stage Options Squeeze Runner (Armed -> 5m PA Breakout Confirmed)
+    try:
+        from squeeze_runner_live import on_5m_cut as _sqz_on_cut
+        _state["squeeze"] = _sqz_on_cut(day, cut_hm, doc, candles, _state.get("bar_hist"), chain_rows, root)
+    except Exception:
+        pass
+
     # 3. Stamp inline badges onto Rusty snapshot rows before publish_rusty
     stamp_doc_rows(doc, _state["confirmed_syms"])
 
@@ -1094,7 +1107,8 @@ async def on_cut(
 
     expected_hm = (cut_ts - timedelta(minutes=5)).strftime("%H:%M")
     pub = "skip"
-    if (WINDOW_START <= expected_hm <= WINDOW_END) or sdoc["confirmed"]:
+    sqz = sdoc.get("squeeze") or {}
+    if (WINDOW_START <= expected_hm <= WINDOW_END) or sdoc["confirmed"] or sqz.get("armed") or sqz.get("confirmed"):
         pub = await _publish_ords(client, cfg, ords_token_fn, sdoc)
     n_prime = sum(1 for c in sdoc["confirmed"] if c.get("prime_10cr"))
     return f"ok(bar={expected_hm},new={new_count},tot={len(sdoc['confirmed'])},prime={n_prime},p97={sdoc['regime'].get('live_p97')},ords={pub})"
@@ -1177,7 +1191,7 @@ async def tick_forming(client, cfg: dict, ords_token_fn) -> str | None:
     """Fail-open per-tick forming surge checker called from ocelot.py's 15s idle loop."""
     now = datetime.now(IST)
     hm = now.strftime("%H:%M")
-    if hm < WINDOW_START or hm > "12:34":
+    if hm < WINDOW_START or hm > "14:34":
         return None
     bar_min = (now.minute // 5) * 5
     bar_hm = f"{now.hour:02d}:{bar_min:02d}"

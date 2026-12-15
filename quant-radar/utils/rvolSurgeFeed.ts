@@ -97,7 +97,7 @@ export async function getRvolSurgePayload(date: string): Promise<{ body: string;
   const ist = currentIstParts();
   const isToday = date === ist.date;
   const isMarket = isToday && ist.weekday !== "Sat" && ist.weekday !== "Sun" && ist.hm >= "09:20" && ist.hm <= "15:35";
-  const isFormingWindow = isToday && ist.weekday !== "Sat" && ist.weekday !== "Sun" && ist.hm >= "09:30" && ist.hm <= "12:35";
+  const isFormingWindow = isToday && ist.weekday !== "Sat" && ist.weekday !== "Sun" && ist.hm >= "09:30" && ist.hm <= "14:35";
   // R29 policy: 12s live, 30s rest of market day, 1h (3600s) for historical dates
   const ttlMs = !isToday ? 3_600_000 : isFormingWindow ? 12_000 : isMarket ? 30_000 : 120_000;
   const swrSec = !isToday ? 86400 : 30;

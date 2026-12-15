@@ -42,6 +42,7 @@ export type R29SignalRow = {
   sec_score?: number;
   prime_10cr?: boolean;
   aplus_10cr?: boolean;
+  pm_bonus?: boolean;
   tier?: string;
   atm_strike?: number | null;
   opt_type?: string;
@@ -162,7 +163,7 @@ export default function R29SignalsClient({
       const { hm, weekday } = currentIstHm();
       const isWeekday = weekday !== "Sat" && weekday !== "Sun";
       if (!isWeekday || hm < "09:20" || hm > "15:35") return;
-      const delayMs = hm >= "09:30" && hm <= "12:35" ? 15_000 : 60_000;
+      const delayMs = hm >= "09:30" && hm <= "14:35" ? 15_000 : 60_000;
       timer = setTimeout(async () => {
         if (!active) return;
         if (typeof document !== "undefined" && document.visibilityState === "hidden") {
@@ -270,7 +271,7 @@ export default function R29SignalsClient({
         <div className={styles.brand}>
           <div className={styles.iconBox}><Flame size={22} /></div>
           <div>
-            <div className={styles.eyebrow}>RVOL × R.FAC ELITE RUNNERS · 09:30–12:30 IST · ZERO OVERFIT</div>
+            <div className={styles.eyebrow}>RVOL × R.FAC ELITE RUNNERS · 09:30–14:30 IST (AUTO 09:30–12:30 · PM BONUS MANUAL)</div>
             <h1>R29 <span>Signals</span></h1>
           </div>
           <span className={styles.pill}>{isToday ? "LIVE 15S / 5M" : "ARCHIVE"}</span>
@@ -303,7 +304,7 @@ export default function R29SignalsClient({
         <div className={styles.kpi}>
           <span className={styles.kpiLabel}><Crosshair size={12} /> ⚡ FORMING NOW</span>
           <strong className={styles.kpiVal}>{data.forming.length}</strong>
-          <small>{data.forming_meta?.secs_left != null ? `${data.forming_meta.secs_left}s left in ${data.forming_meta.bar_hm} bar (Raw ≥ 2.5×)` : "Active 09:30–12:30 IST (Raw ≥ 2.5×)"}</small>
+          <small>{data.forming_meta?.secs_left != null ? `${data.forming_meta.secs_left}s left in ${data.forming_meta.bar_hm} bar (Raw ≥ 2.5×)` : "Active 09:30–14:30 IST (Raw ≥ 2.5×)"}</small>
         </div>
         <div className={styles.kpi}>
           <span className={styles.kpiLabel}><Layers size={12} /> COILING ON-DECK</span>
@@ -448,7 +449,7 @@ export default function R29SignalsClient({
                   const ret = Number(r.ret_pct ?? 0);
                   return (
                     <tr key={`${r.sym}-${r.bar_hm}`} className={r.prime_10cr ? styles.rowPrime : ""}>
-                      <td><b>{r.bar_hm}</b><small>Cut {r.cut || "—"}</small></td>
+                      <td><b>{r.bar_hm}</b><small>{r.pm_bonus || r.bar_hm > "12:30" ? "PM BONUS" : `Cut ${r.cut || "—"}`}</small></td>
                       <td>
                         <a href={buildTradingChartsUrl(r.sym)} target="_blank" rel="noreferrer" className={styles.symLink}>
                           {r.sym} <ExternalLink size={11} />
