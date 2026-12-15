@@ -202,19 +202,37 @@ def summarize_morning_brief(
     return _call_llm(prompt)
 
 
-def answer_journal_query(question: str, snapshot: Dict[str, Any]) -> Tuple[str, str]:
-    """Answer RK's natural-language question about his own trading journal using real SQLite stats."""
+def get_bot_name() -> str:
+    return (os.environ.get("BOT_NAME") or "RK Journal AI").strip()
+
+
+RK_PROFILE = (
+    "Trader name: RK (always address him as RK, never any other name).\n"
+    "RK's personal guardrails & goals:\n"
+    "- Monthly goal: ₹1,00,000 net realized P&L after fees (₹2,00,000 stretch).\n"
+    "- Hard max daily loss: ₹2,000.\n"
+    "- Discipline goal: max 1 trade per day (a no-trade day counts as good discipline).\n"
+    "- Entry rule: after 10:00 AM IST, enter only on a valid pullback/setup (avoid pre-10AM rush & revenge trading to close green).\n"
+)
+
+
+def answer_journal_query(question: str, snapshot: Dict[str, Any], recent_chat: Optional[List[dict]] = None) -> Tuple[str, str]:
+    """Answer RK's natural-language question using his real SQLite stats + recent chat memory."""
     compact = {
         "stats": snapshot.get("stats"),
         "by_setup": snapshot.get("by_setup"),
         "by_mistake": snapshot.get("by_mistake"),
         "recent_trades": (snapshot.get("trades") or [])[:25],
         "recent_notes": (snapshot.get("notes") or [])[:10],
+        "recent_chat": (recent_chat or [])[-10:],
     }
+    bot_name = get_bot_name()
     prompt = (
-        "You are RK's personal trading coach. Answer his question concisely (under 180 words) using ONLY his real SQLite trading journal stats below. "
-        "Quote exact ₹ numbers, win rates, and setup/mistake patterns. Be direct and practical.\n\n"
-        f"Question: {question}\n\n"
-        f"Journal Data:\n{json.dumps(compact, ensure_ascii=False)}"
+        f"You are {bot_name}, RK's personal NSE F&O trading journal assistant and coach.\n"
+        f"{RK_PROFILE}\n"
+        "Answer RK's message concisely (under 200 words) using ONLY his real SQLite trading journal stats and recent conversation memory below. "
+        "Quote exact ₹ numbers, win rates, and setup/mistake patterns. Be direct, supportive, and practical.\n\n"
+        f"RK says: {question}\n\n"
+        f"Journal & Memory Data:\n{json.dumps(compact, ensure_ascii=False)}"
     )
     return _call_llm(prompt)

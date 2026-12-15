@@ -339,8 +339,9 @@ def handle_message(db: JournalDB, msg: dict, allowed_chat_id: str) -> Optional[s
     low = text.lower()
 
     if low in ("/start", "/help"):
+        bname = llm_adapter.get_bot_name()
         return (
-            "📒 Personal Trading Journal Bot (Locked to Owner)\n"
+            f"📒 {bname} — RK's Personal Trading Journal (Owner-Locked)\n"
             "• Send any Broker P&L or Chart screenshot (+ optional caption) to auto-log trades & notes\n"
             "• /pnl or /summary — Today / Week / Month Net P&L & Win Rate\n"
             "• /add SYM BULL|BEAR NET_PNL [SETUP] [NOTES] — Quick manual trade\n"
@@ -348,7 +349,7 @@ def handle_message(db: JournalDB, msg: dict, allowed_chat_id: str) -> Optional[s
             "• /undo — Remove last logged trade\n"
             "• /brief — Run NSE F&O Quarterly Results & News brief now\n"
             "• /export — Download journal.csv\n"
-            "• Or ask any question about your trades!"
+            "• Or chat naturally — I remember your trades, notes, and recent messages!"
         )
 
     if low in ("/pnl", "/summary", "/stats"):
@@ -404,9 +405,12 @@ def handle_message(db: JournalDB, msg: dict, allowed_chat_id: str) -> Optional[s
         ok = send_telegram_csv(db.csv_path, chat_id=allowed_chat_id)
         return "📤 Sent journal.csv above." if ok else "Failed to send journal.csv."
 
-    # Natural question about your journal
+    # Natural question about your journal (with persistent multi-turn chat memory)
     try:
-        ans, _ = llm_adapter.answer_journal_query(text, db.build_snapshot())
+        recent = db.recent_chat(limit=10)
+        ans, _ = llm_adapter.answer_journal_query(text, db.build_snapshot(), recent_chat=recent)
+        db.append_chat("RK", text)
+        db.append_chat("assistant", ans)
         return ans
     except Exception as exc:
         return f"AI chat unavailable ({type(exc).__name__}). Use /pnl, /add, /note, /brief, or /export."

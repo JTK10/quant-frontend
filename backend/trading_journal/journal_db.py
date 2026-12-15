@@ -122,6 +122,13 @@ class JournalDB:
                     k TEXT PRIMARY KEY,
                     v TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS chat_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    role TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 """
             )
 
@@ -136,6 +143,24 @@ class JournalDB:
                 "INSERT INTO meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v",
                 (key, str(value)),
             )
+
+    def append_chat(self, role: str, text: str) -> None:
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO chat_history(role, text, created_at) VALUES(?, ?, ?)",
+                (role[:16], text[:1500], now_ist().isoformat(timespec="seconds")),
+            )
+            con.execute(
+                "DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT 20)"
+            )
+
+    def recent_chat(self, limit: int = 10) -> List[dict]:
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT role, text, created_at FROM chat_history ORDER BY id DESC LIMIT ?",
+                (int(limit),),
+            ).fetchall()
+            return [dict(r) for r in reversed(rows)]
 
     def add_trade(self, item: Dict[str, Any]) -> int:
         trade_date = str(item.get("trade_date") or today_ist())[:10]
