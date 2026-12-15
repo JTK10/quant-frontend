@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart2, Brain, ChevronRight, Flame, Zap, TrendingUp, Target, Layers, Cat, Bot, Radar } from "lucide-react";
+import { BarChart2, Brain, ChevronRight, Flame, Lock, Zap, TrendingUp, Target, Layers, Cat, Bot, Radar } from "lucide-react";
 import { useEffect, useState } from "react";
 
 const PantherIcon = (props: any) => (
@@ -120,6 +120,7 @@ const NAV_ITEMS: any[] = [
   { href: "/r29-signals", icon: Flame, label: "R29 Signals", color: "#f59e0b", rgb: "245,158,11" },
   { href: "/h29-swing", icon: TrendingUp, label: "H29 Swing", color: "#10b981", rgb: "16,185,129" },
   { href: "/invest", icon: Brain, label: "Invest AI", color: "#38bdf8", rgb: "56,189,248" },
+  { href: "/journal", icon: Lock, label: "Journal", color: "#a78bfa", rgb: "167,139,250" },
   // Hidden from navigation at user request (2026-11-01). Routes and services remain available.
   // { href: "/pallas", icon: Cat, label: "Pallas", color: "#5ad9ee", rgb: "90,217,238" },
   // { href: "/irbis", icon: Radar, label: "Irbis", color: "#5ee4c0", rgb: "94,228,192" },

@@ -22,6 +22,7 @@ When running in Antigravity Remote Agents, `.agents/environment.json` runs `scri
   - Timers: `h29-swing-{open,mtm,entry,eod}.timer`
 - **Live Charts Stream:** `chart-stream.service` (`/home/ubuntu/chart-stream/server.py`, synced with `backend/chart-stream/server.py` — also serves read-only `GET /health` and `GET /active-bars` for live per-tick forming 5m bars), `panther-candles-refresh.timer`, `chart-history-build.timer`
 - **Morning Telegram Health Card (09:25 IST):** `/home/ubuntu/caracal/caracal_health.py` (`caracal-health.timer`). Supports `--dry-run`.
+- **Personal Trading Journal & Pre-09:15 F&O Brief:** `/home/ubuntu/trading-journal/` (`trading-journal.service` + `trading-journal-brief.timer` @ 08:45 IST Mon–Fri; synced with `backend/trading_journal/`). SQLite DB (`journal.db`), auto-exported `journal.csv`/`journal.md`, pluggable LLM adapter (`LLM_PROVIDER=gemini|openai|openrouter|groq`), ORDS snapshot `source="rk_journal"` + web commands `source="rk_journal_cmd"`, double-locked `/journal` UI (`JOURNAL_LOCK_PASSCODE`).
 
 ### VM2 (`ssh vm2`)
 - **Ocelot (`ocelot.service`):** `/home/ubuntu/ocelot/` (Python venv: `/home/ubuntu/ocelot/venv/bin/python`, log: `/home/ubuntu/ocelot/logs/ocelot.log`)

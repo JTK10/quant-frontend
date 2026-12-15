@@ -1,0 +1,21 @@
+[Unit]
+Description=Personal Trading Journal Telegram Bot & ORDS Sync
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/trading-journal
+ExecStart=/usr/bin/python3 /home/ubuntu/trading-journal/journal_bot.py
+Restart=always
+RestartSec=10
+Nice=10
+CPUQuota=25%
+MemoryHigh=80M
+MemoryMax=120M
+StandardOutput=append:/home/ubuntu/trading-journal/journal.log
+StandardError=append:/home/ubuntu/trading-journal/journal.log
+
+[Install]
+WantedBy=multi-user.target

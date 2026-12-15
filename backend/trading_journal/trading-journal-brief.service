@@ -1,0 +1,16 @@
+[Unit]
+Description=Pre-09:15 IST Daily NSE F&O News & Quarterly Results Brief
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/trading-journal
+ExecStart=/usr/bin/python3 /home/ubuntu/trading-journal/morning_fno_brief.py
+Nice=10
+CPUQuota=30%
+MemoryHigh=80M
+MemoryMax=120M
+StandardOutput=append:/home/ubuntu/trading-journal/brief.log
+StandardError=append:/home/ubuntu/trading-journal/brief.log

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Pre-09:15 IST Daily NSE F&O Brief (08:45 IST Mon-Fri)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 08:45:00 Asia/Kolkata
+Persistent=true
+RandomizedDelaySec=20
+
+[Install]
+WantedBy=timers.target
