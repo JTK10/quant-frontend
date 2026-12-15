@@ -22,6 +22,7 @@ KAIROS_H29_DIR = Path(os.environ.get('KAIROS_H29_DATA_DIR', '/home/ubuntu/ocelot
 KAIROS_R29_DIR = Path(os.environ.get('KAIROS_R29_DATA_DIR', '/home/ubuntu/ocelot/kairos_r29_data'))
 NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/nifty_h29_data'))
 RVOL_SURGE_DIR = Path(os.environ.get('RVOL_SURGE_DATA_DIR', '/home/ubuntu/ocelot/rvol_surge_data'))
+INTRADAY_BLAST_DIR = Path(os.environ.get('INTRADAY_BLAST_DATA_DIR', '/home/ubuntu/ocelot/intraday_blast_data'))
 MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
 HM_RE = re.compile(r'^(?:09|1[0-5]):[0-5][0-9]$')
 
@@ -415,13 +416,83 @@ def kairos_r29_entry_alerts(state_doc, now, enabled_at):
     return alerts
 
 
+def intraday_blast_alerts(state_doc, now, enabled_at):
+    """Alert once per ★ PURE ORB-BOX (Tier 3 + OI Trap + Dynamic ADR-Coil) Intraday Blast signal."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    confirmed = state_doc.get('confirmed')
+    if not isinstance(confirmed, list):
+        return []
+
+    alerts = []
+    for sig in confirmed[:50]:
+        if not isinstance(sig, dict):
+            continue
+        if not sig.get('is_pure_orb'):
+            continue
+        sym = str(sig.get('sym') or '').strip().upper()
+        side = str(sig.get('side') or '').strip().upper()
+        hm = str(sig.get('hm') or '').strip()[:5]
+        line = str(sig.get('line') or '').strip().upper()
+        if not sym or side not in ('BULL', 'BEAR') or not hm:
+            continue
+        issued = cut_epoch(today, hm)
+        if issued is None or issued < enabled_at or now - issued > MAX_AGE:
+            continue
+        arrow = '🟢' if side == 'BULL' else '🔴'
+        entry = sig.get('entry')
+        oi_lv = sig.get('oi_level')
+        t1_px = sig.get('t1_px')
+        sl_px = sig.get('sl_px')
+        opp = sig.get('opp_ratio')
+        coil_adr = sig.get('coil_adr_pct')
+        rvol = sig.get('rvol')
+        surge = sig.get('surge3')
+        turn = sig.get('turn_cr')
+        lines = [
+            f"💥 INTRADAY BLAST · ★ PURE ORB-BOX",
+            f"{arrow} {sym} {side} @ {hm} IST · Broke {line} ₹{float(oi_lv):,.2f}" if is_num(oi_lv) else f"{arrow} {sym} {side} @ {hm} IST · {line}",
+        ]
+        px_parts = []
+        if is_num(entry):
+            px_parts.append(f"Entry ₹{float(entry):,.2f}")
+        if is_num(t1_px):
+            px_parts.append(f"T1 ₹{float(t1_px):,.2f} (+1%)")
+        if is_num(sl_px):
+            px_parts.append(f"SL ₹{float(sl_px):,.2f} (-0.75%)")
+        if px_parts:
+            lines.append(" · ".join(px_parts))
+        meta = []
+        if is_num(opp):
+            meta.append(f"OI Trap {float(opp):.2f}x")
+        if is_num(coil_adr):
+            meta.append(f"Coil {float(coil_adr):.0f}% ADR")
+        if is_num(rvol) and is_num(surge):
+            meta.append(f"RVOL {float(rvol):.1f}x ({float(surge):.1f}x srg)")
+        if is_num(turn):
+            meta.append(f"₹{float(turn):.1f}Cr")
+        if meta:
+            lines.append(" · ".join(meta))
+        lines.append(f"https://quant-radar-ai.vercel.app/intraday-blast?date={today}")
+        alerts.append({
+            'id': f'iblast|{today}|{sym}|{line}|{side}',
+            'issued': issued,
+            'text': "\n".join(lines),
+        })
+    return alerts
+
+
 class Relay:
-    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR):
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR, intraday_blast_dir=INTRADAY_BLAST_DIR):
         self.root = Path(root)
         self.kairos_dir = Path(kairos_dir)
         self.kairos_r29_dir = Path(kairos_r29_dir)
         self.nifty_dir = Path(nifty_dir)
         self.rvol_surge_dir = Path(rvol_surge_dir)
+        self.intraday_blast_dir = Path(intraday_blast_dir)
         if persist:
             self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / 'state.json'
@@ -516,6 +587,14 @@ class Relay:
                 alerts.extend(kairos_r29_entry_alerts(kr29_state, now, cutoff))
         except Exception as exc:
             errors['kairos_r29'] = type(exc).__name__
+
+        # 5. Intraday Blast ★ PURE ORB-BOX (from local intraday_blast_data/YYYY-MM-DD.json)
+        try:
+            ib_state = read_state_file(self.intraday_blast_dir / f'{today}.json')
+            if ib_state:
+                alerts.extend(intraday_blast_alerts(ib_state, now, cutoff))
+        except Exception as exc:
+            errors['intraday_blast'] = type(exc).__name__
 
         for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
