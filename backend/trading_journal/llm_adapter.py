@@ -20,9 +20,9 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_MODELS = {
-    "gemini": "gemini-2.5-flash",
+    "gemini": "gemini-3.5-flash-lite",
     "openai": "gpt-4o-mini",
-    "openrouter": "google/gemini-2.5-flash",
+    "openrouter": "google/gemini-3.5-flash-lite",
     "groq": "meta-llama/llama-4-scout-17b-16e-instruct",
 }
 

@@ -4,7 +4,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireApiSession } from "@/utils/auth";
 import { getTodayIstDate } from "@/utils/backend";
 import { getSharedOrdsToken, invalidateSharedOrdsToken } from "@/utils/aurumFeed";
-import { isJournalUnlocked, journalLockConfigured } from "@/utils/journalLock";
+import { investVaultConfigured, isInvestVaultUnlocked } from "@/utils/investVault";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -98,8 +98,8 @@ export async function GET(req: NextRequest) {
   const denied = await requireApiSession(req);
   if (denied) return denied;
 
-  const configured = journalLockConfigured();
-  if (!configured || !(await isJournalUnlocked())) {
+  const configured = investVaultConfigured();
+  if (!configured || !(await isInvestVaultUnlocked())) {
     return NextResponse.json({ locked: true, configured }, { status: 423, headers: noStore });
   }
 
@@ -119,7 +119,7 @@ export async function POST(req: NextRequest) {
   const denied = await requireApiSession(req);
   if (denied) return denied;
 
-  if (!journalLockConfigured() || !(await isJournalUnlocked())) {
+  if (!investVaultConfigured() || !(await isInvestVaultUnlocked())) {
     return NextResponse.json({ error: "Journal is locked" }, { status: 423, headers: noStore });
   }
 

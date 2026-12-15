@@ -346,13 +346,13 @@ export default function JournalClient({
         <div className={styles.lockCard}>
           <div className={styles.lockIcon}><Lock size={28} /></div>
           <h1>Personal Trading Journal</h1>
-          <p className={styles.lockSub}>Strictly locked for personal use only. Enter your private journal passcode to unlock trades, P&amp;L, notes, and pre-9:15 F&amp;O briefs.</p>
+          <p className={styles.lockSub}>Strictly locked for personal use only. Enter your Invest AI vault password to unlock trades, P&amp;L, notes, and pre-9:15 F&amp;O briefs.</p>
           {!configured ? (
             <div className={styles.setupNotice}>
               <AlertTriangle size={16} />
               <div>
-                <b>Personal Lock Not Configured Yet</b>
-                <p>Add <code>JOURNAL_LOCK_PASSCODE</code> (min 4 chars) in Vercel Project Environment Variables and redeploy. The journal stays fail-closed until configured.</p>
+                <b>Vault Password Not Configured</b>
+                <p>Set <code>INVEST_VAULT_PASSWORD_HASH</code> in Vercel Environment Variables. The journal stays fail-closed until configured.</p>
               </div>
             </div>
           ) : (
@@ -362,7 +362,7 @@ export default function JournalClient({
                 autoFocus
                 autoComplete="current-password"
                 className={styles.lockInput}
-                placeholder="Enter personal passcode"
+                placeholder="Enter Invest AI vault password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
                 disabled={unlockBusy}
