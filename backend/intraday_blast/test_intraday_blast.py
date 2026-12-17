@@ -92,3 +92,36 @@ def test_mtm_target_and_stop():
     ib._update_mtm([sig_win, sig_los], {"A": (101.2, 99.9, 100.9), "B": (100.9, 99.8, 100.8)})
     assert sig_win["status"] == "TARGET"
     assert sig_los["status"] == "STOPPED"
+
+
+def test_morning_blast():
+    bars, _ = _make_bars_coiled_break()
+    bars = bars[:2] + [("09:25", 2992, 3014, 2990, 3012, 35000)]
+    walls = {"CE": [(3000, 100)], "PE": [(2900, 110)]}
+    context = {"prev_h": 3001, "prev_pm_ratio": 0.39, "prev_day_ratio": 1.1}
+    for forming in (False, True):
+        signals, _ = ib.evaluate_symbol_bar("ABC", bars, [1, 1, 2], 2, walls, 75,
+                                            context=context, existing_keys=set(), is_forming=forming)
+        assert signals[0]["tier"] == "MORNING_BLAST" and signals[0]["is_pure_orb"]
+        assert signals[0]["is_forming"] == forming
+    context["prev_pm_ratio"] = 0.41
+    assert not ib.evaluate_symbol_bar("ABC", bars, [1, 1, 2], 2, walls, 75,
+                                      context=context, existing_keys=set())[0]
+
+
+def test_true_adr():
+    import json
+    import tempfile
+    from unittest.mock import patch
+
+    with tempfile.TemporaryDirectory() as temp, patch.object(ib, "PB_DIR", Path(temp)):
+        ib._load_true_adr_and_prev_coil.cache_clear()
+        for day, high in enumerate([110, 120, 130, 900], 1):
+            bars = {"09:15": ["09:15", 100, high, 100, 102, 10],
+                    "13:00": ["13:00", 102, 105, 101, 103, 10]}
+            (Path(temp) / f"v2_2026-12-0{day}.json").write_text(json.dumps({"bars": {"ABC": bars}}))
+        ctx = ib.daily_context("2026-12-04", "ABC", 5)
+        assert ctx["true_adr"] == 20 and ctx["prev_h"] == 130
+        assert ctx["prev_pm_ratio"] == 0.2 and ctx["prev_day_ratio"] == 1.5
+        assert ib.daily_context("2026-12-03", "ABC", 4)["true_adr"] == 7
+        ib._load_true_adr_and_prev_coil.cache_clear()

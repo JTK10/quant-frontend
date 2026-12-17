@@ -127,8 +127,8 @@ function currentIstHm(): { hm: string; weekday: string } {
 }
 
 function tierBadgeInfo(row: R29SignalRow): { label: string; cls: string } {
-  if (row.prime_10cr || row.tier === "PRIME_10CR") return { label: "★ PRIME ₹10Cr+", cls: styles.badgePrime };
-  if (row.aplus_10cr || row.tier === "APLUS_10CR") return { label: "A+ FRESH ₹10Cr+", cls: styles.badgeAplus10 };
+  if (row.prime_10cr || row.tier === "PRIME_10CR") return { label: "★ PRIME Dyn P80", cls: styles.badgePrime };
+  if (row.aplus_10cr || row.tier === "APLUS_10CR") return { label: "A+ FRESH Dyn P80", cls: styles.badgeAplus10 };
   if (row.is_chase || row.tier === "CHASE") return { label: "⚠ CHASE", cls: styles.badgeChase };
   if (row.a_plus || row.ob_cnt === 0) return { label: "0-OB A+", cls: styles.badgeAplus };
   return { label: "WATCH", cls: styles.badgeWatch };
@@ -292,14 +292,14 @@ export default function R29SignalsClient({
           <small>Market median {mktMed != null ? `${fmt(mktMed, 2)}×` : "—"} · Bar {lastBar || "—"}</small>
         </div>
         <div className={`${styles.kpi} ${styles.kpiPrime}`}>
-          <span className={styles.kpiLabel}><Flame size={12} /> ★ PRIME ₹10Cr+</span>
+          <span className={styles.kpiLabel}><Flame size={12} /> ★ PRIME Dyn P80</span>
           <strong className={styles.kpiVal}>{counts.prime}</strong>
           <small>Auto-traded by Kairos R29 (Max 1/day FCFS)</small>
         </div>
         <div className={styles.kpi}>
-          <span className={styles.kpiLabel}><Zap size={12} /> A+ FRESH ₹10Cr+</span>
+          <span className={styles.kpiLabel}><Zap size={12} /> A+ FRESH Dyn P80</span>
           <strong className={styles.kpiVal}>{counts.aplus10}</strong>
-          <small>0-OB · PDH/PDL✓ · Run3 ≤ 0.8% · ₹10Cr+</small>
+          <small>0-OB · PDH/PDL✓ · Run3 ≤ 0.8% · Dyn P80</small>
         </div>
         <div className={styles.kpi}>
           <span className={styles.kpiLabel}><Crosshair size={12} /> ⚡ FORMING NOW</span>
@@ -309,7 +309,7 @@ export default function R29SignalsClient({
         <div className={styles.kpi}>
           <span className={styles.kpiLabel}><Layers size={12} /> COILING ON-DECK</span>
           <strong className={styles.kpiVal}>{data.on_deck.length}</strong>
-          <small>R.Fac ≥ 1 · 0-OB · Inside Green Channel</small>
+          <small>R.Fac ≥ max(0.65, P90) · 0-OB · Inside Green Channel</small>
         </div>
       </section>
 
@@ -398,8 +398,8 @@ export default function R29SignalsClient({
           <div className={styles.filterTabs} role="tablist">
             {([
               ["ALL", `All (${counts.all})`],
-              ["PRIME_10CR", `★ PRIME ₹10Cr+ (${counts.prime})`],
-              ["APLUS_10CR", `A+ FRESH ₹10Cr+ (${counts.aplus10})`],
+              ["PRIME_10CR", `★ PRIME Dyn P80 (${counts.prime})`],
+              ["APLUS_10CR", `A+ FRESH Dyn P80 (${counts.aplus10})`],
               ["A_PLUS", `0-OB A+ (${counts.aplus})`],
               ["CHASE", `⚠ CHASE (${counts.chase})`],
             ] as [TierFilter, string][]).map(([key, label]) => (
@@ -532,7 +532,7 @@ export default function R29SignalsClient({
       <section className={styles.panel} aria-label="Coiling on-deck watchboard">
         <div className={styles.sectionHead}>
           <h2><Layers size={15} /> Coiling On-Deck Watchboard <span>{data.on_deck.length}</span></h2>
-          <span className={styles.metaNote}>R.Fac ≥ 1.0 · 0-OB Clear Sky · Fresh (Run3 ≤ 0.80%) · Inside Green Channel · Waiting for P97 RVOL Surge</span>
+          <span className={styles.metaNote}>R.Fac ≥ max(0.65, P90) · 0-OB Clear Sky · Fresh (Run3 ≤ 0.80%) · Inside Green Channel · Waiting for P97 RVOL Surge</span>
         </div>
         <div className={styles.tableWrap}>
           <table className={styles.table}>
@@ -586,7 +586,7 @@ export default function R29SignalsClient({
       </section>
 
       <footer className={styles.footer}>
-        <span><ShieldCheck size={13} /> ★ PRIME ₹10Cr+ 6m Walk-Forward: 75.7% WR (+1%/-0.75%) · PF 3.29 · Blind OOS PF 3.87 · MDD −1.7%</span>
+        <span><ShieldCheck size={13} /> ★ PRIME · Dyn P80 turnover · P90 R.Fac · CLV ≥ 85%</span>
         <span>ALL TIMES IST</span>
       </footer>
     </div>

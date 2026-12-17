@@ -8,7 +8,7 @@ import { Flame, RefreshCw, Zap, Target, Shield, Radar, ArrowUpRight, ArrowDownRi
 export interface BlastSignal {
   sym: string;
   side: "BULL" | "BEAR";
-  tier: "PURE_ORB_BOX" | "ORB_COIL";
+  tier: "MORNING_BLAST" | "PURE_ORB_BOX" | "ORB_COIL";
   is_pure_orb: boolean;
   is_forming?: boolean;
   hm: string;
@@ -146,7 +146,7 @@ export default function IntradayBlastClient({
             <Flame size={22} color="#fb7185" />
             <h1 style={{ fontSize: 22, fontWeight: 700, margin: 0, letterSpacing: "-0.02em" }}>Intraday Blast</h1>
             <span style={{ fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 999, background: "rgba(251,113,133,0.16)", color: "#fda4af", border: "1px solid rgba(251,113,133,0.35)" }}>
-              10:00–14:30 IST · DYN-ADR COIL × ORB-BOX × OI TRAP
+              09:25–14:30 IST · DYN-ADR COIL × ORB-BOX × OI TRAP
             </span>
           </div>
           <p style={{ margin: "6px 0 0", fontSize: 12, color: "#94a3b8" }}>
@@ -177,7 +177,7 @@ export default function IntradayBlastClient({
       {/* KPI Strip */}
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12, marginBottom: 20 }}>
         {[
-          { label: "★ Pure ORB-Box (TG)", value: data.summary?.pure_orb_count ?? 0, accent: "#fbbf24", sub: "Tier 3 · PF 2.14–2.65" },
+          { label: "★ Morning / Pure ORB-Box (TG)", value: data.summary?.pure_orb_count ?? 0, accent: "#fbbf24", sub: "Tier 3 · PF 2.14–2.65" },
           { label: "ORB Coil Radar", value: data.summary?.orb_coil_count ?? 0, accent: "#38bdf8", sub: "Tier 2 · PF 1.42–1.61" },
           { label: "⚡ Forming Now", value: data.summary?.forming_count ?? 0, accent: "#fb7185", sub: "Live Intrabar Break" },
           { label: "Coiling On-Deck", value: data.summary?.on_deck_count ?? 0, accent: "#34d399", sub: "Inside ORB ≤ 1% to Wall" },
@@ -206,7 +206,7 @@ export default function IntradayBlastClient({
                 <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                   <span style={{ fontWeight: 700, fontSize: 14 }}>{f.sym}</span>
                   <span style={{ fontSize: 10, fontWeight: 700, padding: "2px 6px", borderRadius: 6, background: f.is_pure_orb ? "rgba(251,191,36,0.18)" : "rgba(56,189,248,0.16)", color: f.is_pure_orb ? "#fbbf24" : "#38bdf8" }}>
-                    {f.is_pure_orb ? "★ PURE ORB-BOX" : "ORB COIL"}
+                    {f.tier === "MORNING_BLAST" ? "★ MORNING BLAST" : f.is_pure_orb ? "★ PURE ORB-BOX" : "ORB COIL"}
                   </span>
                 </div>
                 <div style={{ fontSize: 12, marginTop: 6, color: f.side === "BULL" ? "#34d399" : "#fb7185", fontWeight: 600 }}>
@@ -235,7 +235,7 @@ export default function IntradayBlastClient({
                 border: "1px solid #334155",
               }}
             >
-              {t === "ALL" ? "All Tiers" : t === "PURE" ? "★ Pure ORB-Box" : "ORB Coil"}
+              {t === "ALL" ? "All Tiers" : t === "PURE" ? "★ Morning / Pure ORB-Box" : "ORB Coil"}
             </button>
           ))}
         </div>
@@ -271,7 +271,7 @@ export default function IntradayBlastClient({
             {filteredConfirmed.length === 0 ? (
               <tr>
                 <td colSpan={15} style={{ padding: "28px 16px", textAlign: "center", color: "#64748b" }}>
-                  No Intraday Blast signals yet for {dateStr}. Scanner runs live 10:00–14:30 IST.
+                  No Intraday Blast signals yet for {dateStr}. Scanner runs live 09:25–14:30 IST.
                 </td>
               </tr>
             ) : (
@@ -290,7 +290,7 @@ export default function IntradayBlastClient({
                       color: s.is_pure_orb ? "#fbbf24" : "#38bdf8",
                       border: s.is_pure_orb ? "1px solid rgba(251,191,36,0.4)" : "1px solid rgba(56,189,248,0.3)",
                     }}>
-                      {s.is_pure_orb ? "★ PURE ORB-BOX" : "ORB COIL"}
+                      {s.tier === "MORNING_BLAST" ? "★ MORNING BLAST" : s.is_pure_orb ? "★ PURE ORB-BOX" : "ORB COIL"}
                     </span>
                   </td>
                   <td style={{ padding: "9px 10px", fontWeight: 700, color: s.side === "BULL" ? "#34d399" : "#fb7185" }}>

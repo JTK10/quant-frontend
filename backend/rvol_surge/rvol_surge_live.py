@@ -39,14 +39,14 @@ MORNING_END = "12:30"
 WINDOW_END = "14:30"
 PCT_THRESHOLD = 97.0
 SURGE_MIN = 2.0
-BODY_MIN = 0.80
+BODY_MIN = 0.60
 BAR_RET_MIN_PCT = 0.30
 DIST_EXT_MAX_PCT = 0.25
-RFAC_MIN = 1.0
+RFAC_MIN = 0.65
 
 # Proven R29 Elite Runner structural filters (6-month walk-forward validated)
 ANTI_TOP_MAX_RUN3_PCT = 0.80
-PRIME_MIN_TURN_CR = 10.0
+PRIME_MIN_TURN_CR = 3.0
 PRIME_MIN_SEC_SCORE = 0.40
 GC_EMA_LEN = 9
 GC_ATR_LEN = 14
@@ -637,6 +637,25 @@ def _pd_status(rfac_store, sym: str, side: str, close_px: float) -> tuple[bool |
     return broken, pdh_f, pdl_f, dist
 
 
+def _dynamic_limits(bars, today, denoms, pace):
+    turnovers, moves = [], []
+    for sym, bar in bars.items():
+        c, volume = bar.get("close"), bar.get("volume")
+        if not (_finite(c) and c > 0 and _finite(volume) and volume > 0):
+            continue
+        turnovers.append(c * volume * pace / 1e7)
+        anchor = (today.get(sym) or {}).get("o20")
+        den = denoms.get(sym)
+        if _finite(anchor) and anchor > 0 and _finite(den) and den > 0:
+            moves.append(abs(c - anchor) / den)
+
+    def percentile(values, fraction, floor):
+        values.sort()
+        return max(floor, values[int(fraction * (len(values) - 1))]) if values else floor
+
+    return percentile(turnovers, 0.80, PRIME_MIN_TURN_CR), percentile(moves, 0.90, RFAC_MIN)
+
+
 def evaluate_bar_batch(
     *,
     day: str,
@@ -688,6 +707,9 @@ def evaluate_bar_batch(
     rank_map, _, leaderboard, sym_sec_info = _compute_rfac_snapshot(rfac_store, live_closes=live_closes)
     denoms = getattr(rfac_store, "denoms", None) or {}
     today_map = getattr(rfac_store, "today", None) or {}
+    from intraday_blast_live import daily_context
+    min_turn, min_rf = _dynamic_limits(bars, today_map, denoms, pace_factor)
+    regime.update(turn_p80_floor=min_turn, rfac_p90_floor=min_rf)
     bh = bar_hist if bar_hist is not None else _state["bar_hist"]
     oc = opt_cache if opt_cache is not None else _state["opt_cache"]
     _, sym_to_secs = _load_sectors()
@@ -713,7 +735,7 @@ def evaluate_bar_batch(
             if _finite(o20) and float(o20) > 0 and _finite(den) and float(den) > 0:
                 rfac_c = abs(c_f - float(o20)) / float(den)
                 turn_cr = round(c_f * vol / 1e7, 2)
-                if rfac_c >= RFAC_MIN and turn_cr >= 3.0:
+                if rfac_c >= min_rf and c_f * vol * pace_factor / 1e7 >= min_turn:
                     side = "BULL" if c_f >= float(o20) else "BEAR"
                     day_h = max(float(rec.get("day_h") or h_f), h_f)
                     day_l = min(float(rec.get("day_l") or l_f), l_f)
@@ -785,10 +807,16 @@ def evaluate_bar_batch(
                 prev3 = _prior3_median_rvol(rvol_history, rvol_today, sym, bar_hm)
                 surge_mult = (rv / prev3) if prev3 > 0 else 99.0
 
-                if rfac_c < RFAC_MIN:
-                    reason = f"rfac_c={rfac_c:.2f}<1"
+                adr = daily_context(day, sym, den)["true_adr"]
+                clv = (c - l if side == "BULL" else h - c) / rng
+                if rfac_c < min_rf:
+                    reason = f"rfac_c={rfac_c:.2f}<{min_rf:.2f}"
                 elif (side == "BULL" and c <= o) or (side == "BEAR" and c >= o):
                     reason = "candle_against_o20"
+                elif clv < 0.85:
+                    reason = f"clv={clv:.2f}<0.85"
+                elif abs(c - o) > 0.45 * adr:
+                    reason = "body exceeds 45% of ADR"
                 elif body < BODY_MIN:
                     reason = f"body={body:.2f}<{BODY_MIN}"
                 elif bar_ret < BAR_RET_MIN_PCT:
@@ -827,14 +855,14 @@ def evaluate_bar_batch(
                         (ob_cnt == 0)
                         and pd_ok
                         and anti_top
-                        and (turn_cr >= PRIME_MIN_TURN_CR)
+                        and (c * vol * pace_factor / 1e7 >= min_turn)
                         and (sec_score >= PRIME_MIN_SEC_SCORE)
                     )
                     aplus_10cr = (
                         (ob_cnt == 0)
                         and pd_ok
                         and anti_top
-                        and (turn_cr >= PRIME_MIN_TURN_CR)
+                        and (c * vol * pace_factor / 1e7 >= min_turn)
                     )
                     if prime_10cr:
                         tier = "PRIME_10CR"
@@ -876,6 +904,10 @@ def evaluate_bar_batch(
                         "super_ap": super_ap,
                         "turn_cr": turn_cr,
                         "raw_turn_cr": raw_turn_cr,
+                        "turn_p80_floor": min_turn,
+                        "rfac_p90_floor": min_rf,
+                        "clv": round(clv, 4),
+                        "true_adr": round(adr, 4),
                         "pd_broken": pd_broken,
                         "pdh": pdh,
                         "pdl": pdl,
@@ -1021,6 +1053,7 @@ def enrich_and_record(
     rfac_store,
     root: Path = ROOT,
     chain_rows: list | None = None,
+    levels: dict | None = None,
 ) -> tuple[dict, int]:
     """Synchronous core of on_cut (easy to unit test without network). Returns (state_doc, new_count)."""
     day = cut_ts.strftime("%Y-%m-%d")
@@ -1078,7 +1111,8 @@ def enrich_and_record(
     # 2b. Fail-open 2-Stage Options Squeeze Runner (Armed -> 5m PA Breakout Confirmed)
     try:
         from squeeze_runner_live import on_5m_cut as _sqz_on_cut
-        _state["squeeze"] = _sqz_on_cut(day, cut_hm, doc, candles, _state.get("bar_hist"), chain_rows, root)
+        _sqz_doc = {"baselines": levels, **(doc if isinstance(doc, dict) else {})} if levels else doc
+        _state["squeeze"] = _sqz_on_cut(day, cut_hm, _sqz_doc, candles, _state.get("bar_hist"), chain_rows, root)
     except Exception:
         pass
 
@@ -1099,11 +1133,12 @@ async def on_cut(
     cfg: dict,
     ords_token_fn,
     chain_rows: list | None = None,
+    levels: dict | None = None,
 ) -> str:
     """Fail-open 5m cut hook called from ocelot.py right BEFORE publish_rusty."""
     day = cut_ts.strftime("%Y-%m-%d")
     rvol_store, rfac_store = _get_stores(day)
-    sdoc, new_count = enrich_and_record(cut_ts, doc, candles, rvol_store, rfac_store, root=ROOT, chain_rows=chain_rows)
+    sdoc, new_count = enrich_and_record(cut_ts, doc, candles, rvol_store, rfac_store, root=ROOT, chain_rows=chain_rows, levels=levels)
 
     expected_hm = (cut_ts - timedelta(minutes=5)).strftime("%H:%M")
     pub = "skip"

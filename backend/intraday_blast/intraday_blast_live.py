@@ -5,7 +5,7 @@ Validated across 50 sessions (4 months: Sep-Dec 2026):
       1. Directional OI Wall: BULL breaks R1/R2 (CE wall), BEAR breaks S1/S2 (PE wall)
       2. OI Dominance Trap: broken_wall_oi >= 0.80 * opposite_side_max_oi, room_from_oi >= 1.5%
       3. Dynamic 60m Sleep-Coil: within last 12 bars (60m), at least one 6-bar (30m) window
-         with range <= 0.30 * ADR20 (20d median daily range from rusty_rfac.denoms)
+         with range <= 0.30 * ADR20 (20d median daily range from prior highs and lows)
          AND median RVOL <= 1.0x
       4. Breakout Quality & Anti-Blowout (10:00-14:30 IST):
          RVOL >= 2.0x, Surge3 >= 3.0x, Body Ratio >= 0.70, 5m Turn >= Rs 4Cr,
@@ -24,6 +24,7 @@ import json
 import math
 import os
 import statistics
+from functools import lru_cache
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,7 +37,7 @@ PALLAS_INPUT_DIR = Path(os.environ.get("PALLAS_INPUT_DIR", "/home/ubuntu/pallas/
 IRBIS_PRIOR_DIR = Path(os.environ.get("IRBIS_PRIOR_DIR", "/home/ubuntu/irbis/prior"))
 VM1_ACTIVE_BARS_URL = os.environ.get("VM1_ACTIVE_BARS_URL", "https://140.238.241.210.sslip.io/active-bars")
 
-WINDOW_START = "10:00"
+WINDOW_START = "09:25"
 WINDOW_END = "14:30"
 COIL_ADR_RATIO_MAX = 0.30
 COIL_STATIC_FALLBACK_PCT = 0.85
@@ -159,42 +160,79 @@ def _extract_walls_from_chains(chains: dict[str, Any], bases: dict[str, Any] | N
     return out
 
 
+
+
+@lru_cache(maxsize=1)
+def _load_true_adr_and_prev_coil(today):
+    paths = sorted(p for p in PB_DIR.glob("v2_????-??-??.json") if p.stem[3:] < today)[-20:]
+    ranges = {}
+    result = {}
+    for path in paths:
+        try:
+            records = json.loads(path.read_text(encoding="utf8")).get("bars", {})
+        except (OSError, ValueError):
+            continue
+        for sym, raw in records.items():
+            try:
+                bars = _parse_pb_bars(raw, {})
+            except (TypeError, ValueError, IndexError):
+                continue
+            if not bars:
+                continue
+            hi = max(b[2] for b in bars)
+            lo = min(b[3] for b in bars)
+            if hi <= lo or lo <= 0:
+                continue
+            ranges.setdefault(sym, []).append(hi - lo)
+            if path == paths[-1]:
+                pm = [b for b in bars if "13:00" <= b[0] <= "15:25"]
+                result[sym] = dict(prev_h=hi, prev_l=lo, close=bars[-1][4],
+                                   prev_day=path.stem[3:], pm_range=(
+                                       max(b[2] for b in pm) - min(b[3] for b in pm) if pm else None))
+    for sym, values in ranges.items():
+        if len(values) >= 3:
+            result.setdefault(sym, {})["true_adr"] = statistics.median(values)
+    return result
+
+
+def daily_context(day, sym, denom):
+    data = _load_true_adr_and_prev_coil(day).get(sym, {}).copy()
+    adr = data.get("true_adr") or 1.75 * (denom or 0)
+    data["true_adr"] = adr
+    if adr > 0 and "prev_h" in data:
+        data["prev_day_ratio"] = (data["prev_h"] - data["prev_l"]) / adr
+        if data["pm_range"] is not None:
+            data["prev_pm_ratio"] = data["pm_range"] / adr
+    return data
+
+
 def _load_prev_oi_walls(today: str) -> None:
-    """Load the latest prior trading session's EOD OI walls (< today) from pallas/input or irbis/prior."""
-    today_ymd = today.replace("-", "")
-    # 1. Primary: /home/ubuntu/pallas/input/YYYYMMDD-1525.json
-    if PALLAS_INPUT_DIR.exists():
-        cands = sorted(
-            [p for p in PALLAS_INPUT_DIR.glob("*-1525.json") if p.name[:8] < today_ymd],
-            reverse=True,
-        )
-        for p in cands[:3]:
-            try:
-                raw = json.loads(p.read_text(encoding="utf-8"))
-                walls = _extract_walls_from_chains(raw.get("chains") or {}, raw.get("baselines") or {})
-                if len(walls) >= 50:
-                    d = p.name[:8]
-                    _state["oi_date"] = f"{d[:4]}-{d[4:6]}-{d[6:8]}"
-                    _state["oi_walls"] = walls
-                    return
-            except Exception:
-                continue
-    # 2. Fallback: /home/ubuntu/irbis/prior/YYYY-MM-DD-chain.json
-    if IRBIS_PRIOR_DIR.exists():
-        cands = sorted(
-            [p for p in IRBIS_PRIOR_DIR.glob("*-chain.json") if p.name[:10] < today],
-            reverse=True,
-        )
-        for p in cands[:3]:
-            try:
-                raw = json.loads(p.read_text(encoding="utf-8"))
-                walls = _extract_walls_from_chains(raw.get("chains") or {}, None)
-                if len(walls) >= 50:
-                    _state["oi_date"] = p.name[:10]
-                    _state["oi_walls"] = walls
-                    return
-            except Exception:
-                continue
+    history = _load_true_adr_and_prev_coil(today)
+    dates = [p.stem[3:] for p in PB_DIR.glob("v2_????-??-??.json") if p.stem[3:] < today]
+    dates += [p.name[:10] for p in IRBIS_PRIOR_DIR.glob("*-chain.json") if p.name[:10] < today]
+    for path in PALLAS_INPUT_DIR.glob("????????-1525.json"):
+        d = path.name[:8]
+        if d < today.replace("-", ""):
+            dates.append(f"{d[:4]}-{d[4:6]}-{d[6:]}")
+    if not dates:
+        return
+    prev = max(dates)
+    walls = {}
+    for path in (PALLAS_INPUT_DIR / (prev.replace("-", "") + "-1525.json"),
+                 IRBIS_PRIOR_DIR / f"{prev}-chain.json"):
+        try:
+            raw = json.loads(path.read_text(encoding="utf8"))
+            bases = raw.get("baselines") or {}
+            for sym, data in history.items():
+                if data.get("prev_day") == prev and not float((bases.get(sym) or {}).get("spot") or 0):
+                    bases[sym] = {"spot": data["close"]}
+            for sym, row in _extract_walls_from_chains(raw.get("chains"), bases).items():
+                walls.setdefault(sym, row)
+        except (OSError, ValueError, TypeError):
+            continue
+        if len(walls) >= 218:
+            break
+    _state.update(oi_date=prev, oi_walls=walls)
 
 
 def _slot_avg(history: dict[str, Any], sym: str, hm: str) -> float | None:
@@ -225,6 +263,7 @@ def evaluate_symbol_bar(
     oi_info: dict[str, Any],
     adr_rupees: float | None,
     *,
+    context: dict | None = None,
     existing_keys: set[tuple[str, str, str]],
     is_forming: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
@@ -232,7 +271,7 @@ def evaluate_symbol_bar(
 
     Returns (new_signals, on_deck_candidate_or_None).
     """
-    if idx < 6 or idx >= len(bars):
+    if idx < 2 or idx >= len(bars):
         return [], None
     hm, o, h, l, c, v = bars[idx]
     if not (WINDOW_START <= hm <= WINDOW_END) or o <= 0 or c <= 0:
@@ -286,7 +325,7 @@ def evaluate_symbol_bar(
 
     # Check Coiling On-Deck (currently inside ORB box, coiled & asleep, within 1.0% of a qualifying OI wall)
     on_deck: dict[str, Any] | None = None
-    if coil_ok and sleep_ok and (orb_l * (1 - ORB_TOL) <= c <= orb_h * (1 + ORB_TOL)) and (prior_min_c >= orb_l * (1 - ORB_TOL)) and (prior_max_c <= orb_h * (1 + ORB_TOL)):
+    if hm >= "10:00" and coil_ok and sleep_ok and (orb_l * (1 - ORB_TOL) <= c <= orb_h * (1 + ORB_TOL)) and (prior_min_c >= orb_l * (1 - ORB_TOL)) and (prior_max_c <= orb_h * (1 + ORB_TOL)):
         best_dist = 99.0
         for side_cand, walls, opp_max, prices in (
             ("BULL", ce_top, pe_max_oi, ce_prices),
@@ -322,24 +361,33 @@ def evaluate_symbol_bar(
                         "orb_l": round(orb_l, 2),
                     }
 
-    if not (coil_ok and sleep_ok):
+    phase2 = hm >= "10:00" and idx >= 6 and coil_ok and sleep_ok
+    if not phase2 and hm > "10:15":
         return [], on_deck
 
     rv = rvols[idx]
-    prev3_rv = statistics.median(rvols[idx - 3:idx])
+    prev3_rv = statistics.median(rvols[max(0, idx - 3):idx])
     surge3 = (rv / prev3_rv) if prev3_rv > 0 else 99.0
     rng = h - l
     body_ratio = abs(c - o) / rng if rng > 0 else 0.0
     bar_ret = abs(c - o) / o * 100.0
     turn_cr = c * v / 1e7
 
-    if (
+    phase2 = phase2 and not (
         rv < RVOL_MIN
         or surge3 < SURGE3_MIN
         or body_ratio < BODY_RATIO_MIN
         or not (BAR_RET_MIN_PCT <= bar_ret <= BAR_RET_MAX_PCT)
         or turn_cr < TURN_MIN_CR
-    ):
+    )
+    context = context or {}
+    volume = sum(b[5] for b in bars[:idx + 1])
+    vwap = sum((b[2] + b[3] + b[4]) * b[5] for b in bars[:idx + 1]) / (3 * volume) if volume else c
+    clv = ((c - l) if c > o else (h - c)) / rng if rng > 0 else 0
+    morning = (hm <= "10:15" and bars[0][0] == "09:15" and bars[0][1] > 0
+               and rv >= 2 and clv >= 0.80 and body_ratio >= 0.60 and bar_ret >= 0.30
+               and abs(c - o) <= 0.45 * (adr_rupees or 0) and turn_cr >= 4)
+    if not (phase2 or morning):
         return [], on_deck
 
     prev_c = bars[idx - 1][4]
@@ -381,15 +429,29 @@ def evaluate_symbol_bar(
             t1_px = round(c * (1.0 - T1_PCT / 100.0), 2)
             sl_px = round(c * (1.0 + SL_PCT / 100.0), 2)
 
-        if not (orb_break and no_opp_break and room_pct >= ROOM_MIN_PCT):
+        if room_pct < ROOM_MIN_PCT:
             continue
 
         sgn = 1.0 if side == "BULL" else -1.0
         run3 = (sgn * (o - p3b[0][1]) / p3b[0][1] * 100.0) if (p3b and p3b[0][1] > 0) else 0.0
-        if run3 > RUN3_MAX_PCT:
+        morning_hit = (
+            morning and opp_max > 0 and (hm < "09:30" or orb_break)
+            and abs(lv - bars[0][1]) <= bars[0][1] * 0.02
+            and ((c > vwap and c > context.get("prev_h", float("inf"))) if side == "BULL"
+                 else (c < vwap and c < context.get("prev_l", 0)))
+            and (context.get("prev_pm_ratio", 99) <= 0.40
+                 or (opp_ratio >= 1 and context.get("prev_day_ratio", 99) <= 0.80))
+        )
+        if not morning_hit and not (phase2 and orb_break and no_opp_break and run3 <= RUN3_MAX_PCT):
             continue
 
         tier = "PURE_ORB_BOX" if fresh_orb_box else "ORB_COIL"
+        if morning_hit:
+            tier = "MORNING_BLAST"
+            fresh_orb_box = True
+            coil_adr_ratio = context.get("prev_pm_ratio", context.get("prev_day_ratio", 0))
+            min_coil_pct = 100 * coil_adr_ratio * adr_rupees / bars[0][1]
+            min_sleep_rv = 0
         signals.append({
             "sym": sym,
             "side": side,
@@ -540,12 +602,12 @@ async def on_cut(
             continue
         latest_hlc[sym] = (bars[-1][2], bars[-1][3], bars[-1][4])
 
-        if not (WINDOW_START <= bar_hm <= WINDOW_END) or len(bars) < 7:
+        if not (WINDOW_START <= bar_hm <= WINDOW_END) or len(bars) < 3:
             continue
 
         # Find exact index for bar_hm (usually last bar)
         idx = next((i for i in range(len(bars) - 1, -1, -1) if bars[i][0] == bar_hm), -1)
-        if idx < 6:
+        if idx < 2:
             continue
 
         rvols = []
@@ -553,8 +615,9 @@ async def on_cut(
             avg = _slot_avg(rvol_hist, sym, b_hm)
             rvols.append((b_v / avg) if (avg and avg > 0 and b_v > 0) else 0.0)
 
+        context = daily_context(day, sym, denoms.get(sym))
         sigs, deck = evaluate_symbol_bar(
-            sym, bars[:idx + 1], rvols, idx, oi_info, denoms.get(sym),
+            sym, bars[:idx + 1], rvols, idx, oi_info, context["true_adr"], context=context,
             existing_keys=_state["confirmed_keys"], is_forming=False,
         )
         for s in sigs:
@@ -578,7 +641,7 @@ async def on_cut(
 
 
 async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any) -> str | None:
-    """Per-tick forming scanner called inside ocelot's 15s idle loop (10:00..14:30 IST)."""
+    """Per-tick forming scanner called inside ocelot's 15s idle loop (09:25..14:30 IST)."""
     now_dt = datetime.now(IST)
     if now_dt.weekday() >= 5:
         return None
@@ -608,7 +671,11 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
         if resp.status_code != 200:
             return None
         ab_doc = resp.json()
-        active_bars = ab_doc.get("bars") or ab_doc
+        active_bars = ab_doc.get("bars", ab_doc)
+        if isinstance(active_bars, list):
+            epoch = int(now_dt.replace(minute=bkt_min, second=0, microsecond=0).timestamp())
+            active_bars = {row[0]: dict(zip(("o", "h", "l", "c", "v"), row[2:7]))
+                           for row in active_bars if len(row) >= 7 and row[1] == epoch}
         if not isinstance(active_bars, dict):
             return None
     except Exception:
@@ -662,7 +729,7 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
         if not raw_b:
             continue
         hist_bars = [b for b in _parse_pb_bars(raw_b, rvol_today.get(sym, {})) if b[0] < cur_hm]
-        if len(hist_bars) < 6:
+        if len(hist_bars) < 2:
             continue
 
         full_bars = hist_bars + [(cur_hm, o, h, l, c, v_proj)]
@@ -671,8 +738,9 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
             b_avg = _slot_avg(rvol_hist, sym, b_hm)
             rvols.append((b_v / b_avg) if (b_avg and b_avg > 0 and b_v > 0) else 0.0)
 
+        context = daily_context(day, sym, denoms.get(sym))
         sigs, _ = evaluate_symbol_bar(
-            sym, full_bars, rvols, len(full_bars) - 1, oi_info, denoms.get(sym),
+            sym, full_bars, rvols, len(full_bars) - 1, oi_info, context["true_adr"], context=context,
             existing_keys=_state["confirmed_keys"], is_forming=True,
         )
         for s in sigs:

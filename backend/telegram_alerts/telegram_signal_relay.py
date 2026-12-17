@@ -305,9 +305,9 @@ def rvol_surge_alerts(state_doc, now, enabled_at):
         is_prime = bool(sig.get('prime_10cr'))
         is_aplus10 = bool(sig.get('aplus_10cr'))
         if is_prime:
-            tier_hdr = "★ R29 PRIME ₹10Cr+"
+            tier_hdr = "★ R29 PRIME " + ("Dyn P80" if "turn_p80_floor" in sig else "₹10Cr+")
         elif is_aplus10:
-            tier_hdr = "⚡ R29 A+ FRESH ₹10Cr+"
+            tier_hdr = "⚡ R29 A+ FRESH " + ("Dyn P80" if "turn_p80_floor" in sig else "₹10Cr+")
         else:
             tier_hdr = "⚡ RVOL SURGE SUPER A+" if (ob_cnt == 0 and is_num(z) and float(z) >= 3.0) else "⚡ RVOL SURGE A+"
 
@@ -453,7 +453,7 @@ def intraday_blast_alerts(state_doc, now, enabled_at):
         surge = sig.get('surge3')
         turn = sig.get('turn_cr')
         lines = [
-            f"💥 INTRADAY BLAST · ★ PURE ORB-BOX",
+            "💥 INTRADAY BLAST · ★ " + ("MORNING BLAST" if sig.get("tier") == "MORNING_BLAST" else "PURE ORB-BOX"),
             f"{arrow} {sym} {side} @ {hm} IST · Broke {line} ₹{float(oi_lv):,.2f}" if is_num(oi_lv) else f"{arrow} {sym} {side} @ {hm} IST · {line}",
         ]
         px_parts = []

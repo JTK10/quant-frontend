@@ -6,6 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "intraday_blast"))
 import rvol_surge_live as rs
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -239,7 +240,18 @@ def test_forming_pace_projection_and_raw_2_5x_guard(tmp_path):
     assert any("raw_rvol<2.5" in r["reason"] for r in dbg_low.get("p97_rejects", []))
 
 
+def test_dynamic_limits():
+    symbols = [str(i) for i in range(11)]
+    bars = {s: {"close": 100, "volume": int(s) * 100000 + 100000} for s in symbols}
+    today = {s: {"o20": 99 - int(s)} for s in symbols}
+    denoms = dict.fromkeys(symbols, 5)
+    assert rs._dynamic_limits(bars, today, denoms, 1) == (9, 2)
+    assert rs._dynamic_limits(bars, today, denoms, 2) == (18, 2)
+    assert rs._dynamic_limits({}, {}, {}, 1) == (3, 0.65)
+
+
 if __name__ == "__main__":
+    test_dynamic_limits()
     with tempfile.TemporaryDirectory() as td:
         p = Path(td)
         test_5m_confirmed_detects_prime_10cr_and_stamps_doc(p / "t1")
@@ -247,4 +259,4 @@ if __name__ == "__main__":
         test_quiet_day_dynamic_p97_adapts_below_5x(p / "t3")
         test_dedup_and_mtm_tracking(p / "t4")
         test_forming_pace_projection_and_raw_2_5x_guard(p / "t5")
-    print("PASS: test_rvol_surge_live.py (all 5 R29 Signals + Forming tests passed)")
+    print("PASS: test_rvol_surge_live.py (all 6 R29 Signals + Forming tests passed)")
