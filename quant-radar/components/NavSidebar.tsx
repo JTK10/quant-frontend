@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { BarChart2, Brain, ChevronRight, Flame, Lock, Zap, TrendingUp, Target, Layers, Cat, Bot, Radar } from "lucide-react";
+import { BarChart2, Brain, ChevronRight, Crosshair, Flame, Lock, Zap, TrendingUp, Target, Layers, Cat, Bot, Radar } from "lucide-react";
 import { useEffect, useState } from "react";
 
 const PantherIcon = (props: any) => (
@@ -119,6 +119,7 @@ const NAV_ITEMS: any[] = [
   { href: "/h29-signals", icon: Radar, label: "H29 Signals", color: "#34d399", rgb: "52,211,153" },
   { href: "/r29-signals", icon: Flame, label: "R29 Signals", color: "#f59e0b", rgb: "245,158,11" },
   { href: "/intraday-blast", icon: Flame, label: "Intraday Blast", color: "#fb7185", rgb: "251,113,133" },
+  { href: "/scout-v2", icon: Crosshair, label: "Scout V2", color: "#38bdf8", rgb: "56,189,248" },
   { href: "/h29-swing", icon: TrendingUp, label: "H29 Swing", color: "#10b981", rgb: "16,185,129" },
   { href: "/invest", icon: Brain, label: "Invest AI", color: "#38bdf8", rgb: "56,189,248" },
   { href: "/journal", icon: Lock, label: "Journal", color: "#a78bfa", rgb: "167,139,250" },

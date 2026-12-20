@@ -23,6 +23,7 @@ KAIROS_R29_DIR = Path(os.environ.get('KAIROS_R29_DATA_DIR', '/home/ubuntu/ocelot
 NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/nifty_h29_data'))
 RVOL_SURGE_DIR = Path(os.environ.get('RVOL_SURGE_DATA_DIR', '/home/ubuntu/ocelot/rvol_surge_data'))
 INTRADAY_BLAST_DIR = Path(os.environ.get('INTRADAY_BLAST_DATA_DIR', '/home/ubuntu/ocelot/intraday_blast_data'))
+SCOUT_V2_DIR = Path(os.environ.get('SCOUT_V2_DATA_DIR', '/home/ubuntu/ocelot/scout_v2_data'))
 MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
 HM_RE = re.compile(r'^(?:09|1[0-5]):[0-5][0-9]$')
 
@@ -485,14 +486,96 @@ def intraday_blast_alerts(state_doc, now, enabled_at):
     return alerts
 
 
+def scout_v2_alerts(state_doc, now, enabled_at):
+    """Alert once per confirmed Scout V2 Final (Unified Top-6 + Adaptive OI) signal."""
+    if not isinstance(state_doc, dict):
+        return []
+    today = day(now)
+    if state_doc.get('date') != today:
+        return []
+    signals = state_doc.get('signals')
+    if not isinstance(signals, list):
+        return []
+
+    alerts = []
+    for sig in signals[:15]:
+        if not isinstance(sig, dict):
+            continue
+        sym = str(sig.get('sym') or '').strip().upper()
+        side = str(sig.get('side') or '').strip().upper()
+        entry_bar = str(sig.get('entry_bar') or '').strip()[:5]
+        if not sym or side not in ('BULL', 'BEAR') or not entry_bar:
+            continue
+        issued = cut_epoch(today, entry_bar)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        u_rk = sig.get('u_rank')
+        u_rf = sig.get('u_rfac')
+        entry = sig.get('entry')
+        trigger = sig.get('trigger')
+        sl_px = sig.get('sl_px')
+        t1_px = sig.get('t1_px')
+        t2_px = sig.get('t2_px')
+        lvl = sig.get('level')
+        wall_st = sig.get('wall_st')
+        nw_dist = sig.get('next_wall_dist')
+        nw_mult = sig.get('nw_mult')
+        pcr_sh = sig.get('dir_pcr_shift')
+        arrow = '🟢' if side == 'BULL' else '🔴'
+
+        hdr = "◈ SCOUT V2"
+        if is_num(u_rk):
+            hdr += f" · #{int(u_rk)} UNIFIED"
+        if is_num(u_rf):
+            hdr += f" (R.Fac {float(u_rf):.2f})"
+        lines = [hdr, f"{arrow} {sym} · {side} · {entry_bar} IST"]
+        px_parts = []
+        if is_num(entry):
+            px_parts.append(f"Entry ₹{float(entry):,.2f}")
+        if is_num(trigger):
+            px_parts.append(f"Trigger ₹{float(trigger):,.2f}")
+        if is_num(sl_px):
+            px_parts.append(f"SL 0.75% ₹{float(sl_px):,.2f}")
+        if px_parts:
+            lines.append(" | ".join(px_parts))
+        tgt_parts = []
+        if is_num(t1_px):
+            tgt_parts.append(f"+1% ₹{float(t1_px):,.2f}")
+        if is_num(t2_px):
+            tgt_parts.append(f"+2% ₹{float(t2_px):,.2f}")
+        if tgt_parts:
+            lines.append("Targets: " + " | ".join(tgt_parts))
+        if side == 'BULL' and is_num(nw_dist) and is_num(nw_mult):
+            oi_line = f"OI: CE Runway +{float(nw_dist):.2f}% ({float(nw_mult):.2f}×)"
+            if is_num(wall_st):
+                oi_line += f" · #1 CE ₹{float(wall_st):,.0f}"
+            lines.append(oi_line)
+        elif side == 'BEAR' and is_num(pcr_sh):
+            oi_line = f"OI: CE/PE +{float(pcr_sh):.0f}%"
+            if is_num(wall_st):
+                oi_line += f" · #1 PE ₹{float(wall_st):,.0f}"
+            lines.append(oi_line)
+        lvl_lbl = 'PDH' if side == 'BULL' else 'PDL'
+        lines.append((f"{lvl_lbl} ₹{float(lvl):,.2f} · " if is_num(lvl) else "") + "VWAP ✓ · 0 OB(2%)")
+        lines.append(f"https://quant-radar-ai.vercel.app/scout-v2?date={today}")
+        alerts.append({
+            'id': f'scout_v2|{today}|{sym}|{side}',
+            'issued': issued,
+            'text': "\n".join(lines),
+        })
+    return alerts
+
+
 class Relay:
-    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR, intraday_blast_dir=INTRADAY_BLAST_DIR):
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR, intraday_blast_dir=INTRADAY_BLAST_DIR, scout_v2_dir=SCOUT_V2_DIR):
         self.root = Path(root)
         self.kairos_dir = Path(kairos_dir)
         self.kairos_r29_dir = Path(kairos_r29_dir)
         self.nifty_dir = Path(nifty_dir)
         self.rvol_surge_dir = Path(rvol_surge_dir)
         self.intraday_blast_dir = Path(intraday_blast_dir)
+        self.scout_v2_dir = Path(scout_v2_dir)
         if persist:
             self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / 'state.json'
@@ -595,6 +678,14 @@ class Relay:
                 alerts.extend(intraday_blast_alerts(ib_state, now, cutoff))
         except Exception as exc:
             errors['intraday_blast'] = type(exc).__name__
+
+        # 6. Scout V2 Final Unified Top-6 (from local scout_v2_data/YYYY-MM-DD.json)
+        try:
+            sv2_state = read_state_file(self.scout_v2_dir / f'{today}.json', limit=1_000_000)
+            if sv2_state:
+                alerts.extend(scout_v2_alerts(sv2_state, now, cutoff))
+        except Exception as exc:
+            errors['scout_v2'] = type(exc).__name__
 
         for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
