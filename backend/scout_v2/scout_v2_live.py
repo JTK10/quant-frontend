@@ -733,7 +733,10 @@ def _build_payload(day: str, cut_hm: str, last_bar: str) -> dict[str, Any]:
     return {
         "source": "scout_v2",
         "cap": "SCOUT_V2",
+        "name": "",
+        "side": "NEUTRAL",
         "date": day,
+        "sig_date": day.replace("-", ""),
         "cut": cut_hm,
         "last_bar": last_bar,
         "ts": int(time.time() * 1000),

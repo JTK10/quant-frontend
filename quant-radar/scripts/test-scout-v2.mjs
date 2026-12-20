@@ -47,7 +47,7 @@ const sunday = at("2026-12-20T19:00:00");
 const polling = loadTs("utils/sessionPolling.ts");
 const resultCache = loadTs("utils/resultCache.ts");
 const feed = loadTs("utils/scoutV2Feed.ts", {
-  "@/utils/aurumFeed": { getSharedOrdsToken: async () => "tok", invalidateSharedOrdsToken: () => {} },
+  "@/utils/aurumFeed": { getSharedOrdsToken: async () => "tok", invalidateSharedOrdsToken: () => { } },
   "@/utils/resultCache": resultCache,
   "@/utils/sessionPolling": polling,
 });
@@ -75,12 +75,19 @@ assert.ok(clientSrc.includes("#00e5ff"), "Chart must plot cyan Session VWAP");
 assert.ok(clientSrc.includes("rgba(16,185,129,0.20)"), "Chart must plot green Pine Script shadow");
 assert.ok(clientSrc.includes("rgba(239,68,68,0.20)"), "Chart must plot red Pine Script shadow");
 
+assert.ok(clientSrc.includes("◈ SCOUT"), "Header must show Scout");
+assert.ok(!clientSrc.includes("SCOUT V2"), "Header must not show V2");
+assert.ok(!clientSrc.includes("EMA9 ± 1.25 ATR Shadow"), "Legend line must be removed");
+assert.ok(clientSrc.includes("buildTradingChartsUrl(r.sym, r.sym)"), "Card must include TradingCharts link");
+assert.ok(clientSrc.includes("addChartWatchlistSymbol(r.sym)"), "Card must include Charts watchlist button");
+assert.ok(clientSrc.includes('href={`/charts?'), "Card must include Quant Radar Charts link");
+
 const routeSrc = fs.readFileSync(path.join(root, "app/api/scout-v2/route.ts"), "utf8");
 assert.ok(routeSrc.includes("requireApiSession(request)"), "API route must require session auth");
 assert.ok(routeSrc.includes("private, max-age="), "API route must emit private Cache-Control");
 assert.ok(routeSrc.includes("status: 502"), "API route must return 502 no-store on error");
 
 const navSrc = fs.readFileSync(path.join(root, "components/NavSidebar.tsx"), "utf8");
-assert.ok(navSrc.includes('href: "/scout-v2"'), "NavSidebar must link to /scout-v2");
+assert.ok(navSrc.includes('href: "/scout-v2"') && navSrc.includes('label: "Scout"'), "NavSidebar must label Scout linking to /scout-v2");
 
 console.log("PASS: Scout V2 frontend polling, caching, auth, and Pine Script overlay tests passed.");

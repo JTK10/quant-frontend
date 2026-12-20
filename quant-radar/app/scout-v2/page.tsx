@@ -1,10 +1,19 @@
-import { resolveDate, type DateSearchParams } from "@/utils/date";
+import { type DateSearchParams } from "@/utils/date";
 import { istSessionDate } from "@/utils/sessionPolling";
 import { emptyScoutV2Payload, getScoutV2Payload, type ScoutV2Payload } from "@/utils/scoutV2Feed";
 import ScoutV2Client from "./ScoutV2Client";
 
 export const dynamic = "force-dynamic";
-export const metadata = { title: "Scout V2 | Quant Radar" };
+export const metadata = { title: "Scout | Quant Radar" };
+
+function defaultScoutDate(todayIst: string): string {
+  const [y, m, d] = todayIst.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay(); // 0=Sun, 6=Sat
+  if (dow === 0) dt.setUTCDate(dt.getUTCDate() - 2);
+  else if (dow === 6) dt.setUTCDate(dt.getUTCDate() - 1);
+  return dt.toISOString().slice(0, 10);
+}
 
 async function getInitialScoutV2(dateStr: string): Promise<ScoutV2Payload> {
   try {
@@ -25,8 +34,10 @@ async function getInitialScoutV2(dateStr: string): Promise<ScoutV2Payload> {
 }
 
 export default async function ScoutV2Page({ searchParams }: { searchParams: DateSearchParams }) {
-  const dateStr = await resolveDate(searchParams);
+  const params = searchParams ? await searchParams : {};
+  const rawDate = Array.isArray(params?.date) ? params.date[0] : params?.date;
   const todayIst = istSessionDate();
+  const dateStr = rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : defaultScoutDate(todayIst);
   const initial = await getInitialScoutV2(dateStr);
   return <ScoutV2Client initial={initial} dateStr={dateStr} isToday={dateStr === todayIst} />;
 }

@@ -1,9 +1,15 @@
 "use client";
 
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { BarChart2, Check, ExternalLink, Plus, RefreshCw } from "lucide-react";
+import { buildTradingChartsUrl } from "@/utils/backend";
+import {
+  addChartWatchlistSymbol,
+  CHART_WATCHLIST_STORAGE_KEY,
+  CHART_WATCHLIST_UPDATED_EVENT,
+  readChartWatchlist,
+} from "@/utils/chartWatchlist";
 import { sessionPollingDelay } from "@/utils/sessionPolling";
 import type { ScoutV2Payload, ScoutV2Signal } from "@/utils/scoutV2Feed";
 
@@ -31,7 +37,6 @@ function buildRibbonPolygons(
   x: (i: number) => number,
   y: (v: number) => number,
 ) {
-  // Split into contiguous green (c >= ema9) / red (c < ema9) filled shadow polygons
   const polys: { points: string; bull: boolean }[] = [];
   if (bars.length === 0) return polys;
   let start = 0;
@@ -47,7 +52,6 @@ function buildRibbonPolygons(
       bot.push(`${x(i).toFixed(1)},${y(bars[i][7]).toFixed(1)}`);
     }
     if (lo === hi) {
-      // Single bar ribbon slice
       const px = x(lo);
       top.splice(0, 1, `${(px - 2).toFixed(1)},${y(bars[lo][6]).toFixed(1)}`, `${(px + 2).toFixed(1)},${y(bars[lo][6]).toFixed(1)}`);
       bot.splice(0, 1, `${(px - 2).toFixed(1)},${y(bars[lo][7]).toFixed(1)}`, `${(px + 2).toFixed(1)},${y(bars[lo][7]).toFixed(1)}`);
@@ -115,31 +119,23 @@ function ScoutChart({ r, showAfter }: { r: ScoutV2Signal; showAfter: boolean }) 
 
   return (
     <svg viewBox="0 0 578 225" style={{ width: "100%", background: "#0a121d", borderRadius: 7, margin: "10px 0" }}>
-      {/* Pullback -> Confirm shading */}
       <rect x={x(j) - w / 2} y={12} height={193} width={Math.max(w, (ct - j) * w)} fill="#234881" opacity={0.35} />
-      {/* PDH/PDL body break bar */}
       {bodyI >= 0 && bodyI < a.length && (
         <rect x={x(bodyI) - w / 2} y={13} height={190} width={w} fill="#a078ff" opacity={0.27} />
       )}
-      {/* Wick-confirm wait bar */}
       {r.waited_wick && (
         <rect x={x(ct) - w / 2} y={13} height={190} width={w} fill="#ff9f43" opacity={0.3} />
       )}
-      {/* Grid */}
       {[32, 72, 112, 152, 192].map((p) => (
         <path key={p} d={`M8 ${p}H490`} stroke="#1b293d" />
       ))}
-      {/* Pine Script EMA9 ± 1.25 ATR14 filled shadow ribbon */}
       {ribbons.map((poly, idx) => (
         <polygon key={idx} points={poly.points} fill={poly.bull ? "rgba(16,185,129,0.20)" : "rgba(239,68,68,0.20)"} />
       ))}
-      {/* Pine Script EMA9 center line */}
       {emaSegs.map((seg, idx) => (
         <path key={idx} d={seg.d} fill="none" stroke={seg.bull ? "#10b981" : "#ef4444"} strokeWidth={1.6} />
       ))}
-      {/* Pine Script Session VWAP (cyan) */}
       <path d={vwapPath} fill="none" stroke="#00e5ff" strokeWidth={1.6} opacity={0.95} />
-      {/* Candles */}
       {a.map(([hm, o, h, l, c], i) => {
         const clr = c >= o ? "#3fd1a6" : "#fa647e";
         const bw = Math.min(w * 0.72, 22);
@@ -151,13 +147,10 @@ function ScoutChart({ r, showAfter }: { r: ScoutV2Signal; showAfter: boolean }) 
           </g>
         );
       })}
-      {/* SL 0.75% */}
       <path d={`M${x(k)} ${y(r.sl_px)}H491`} stroke="#ff6b81" strokeWidth={1.2} strokeDasharray="3 3">
         <title>{`SL 0.75%: ₹${r.sl_px.toFixed(2)}`}</title>
       </path>
-      {/* Entry arrow */}
       <path fill="#f1f7ff" transform={`translate(${x(k)} ${arrowY}) scale(1 ${bear ? 1 : -1})`} d="M0 0l-6 -9h12Z" />
-      {/* PDH/PDL and Trigger */}
       <path d={`M8 ${y(r.level)}H491`} stroke="#f5bc66" strokeDasharray="4 3" />
       <text x={496} y={y(r.level) + (bear ? -4 : 12)} fill="#f5bc66" fontFamily="Consolas, monospace" fontSize={11}>
         {r.level}
@@ -173,6 +166,23 @@ function ScoutChart({ r, showAfter }: { r: ScoutV2Signal; showAfter: boolean }) 
   );
 }
 
+const iconBtnStyle = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+  gap: 4,
+  height: 26,
+  padding: "0 8px",
+  borderRadius: 6,
+  background: "#172438",
+  border: "1px solid #304259",
+  color: "#cbd5e1",
+  fontSize: 11,
+  fontWeight: 600,
+  textDecoration: "none",
+  cursor: "pointer",
+} as const;
+
 export default function ScoutV2Client({
   initial,
   dateStr,
@@ -186,11 +196,34 @@ export default function ScoutV2Client({
   // Reset state cleanly on date change; retain last successful same-date live snapshot on transient error.
   const [data, setData] = useState<ScoutV2Payload>(initial);
   const [side, setSide] = useState<"" | "BULL" | "BEAR">("");
+  const [search, setSearch] = useState("");
   const [showAfter, setShowAfter] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [staleError, setStaleError] = useState<string | null>(initial.unavailable ? "Feed temporarily unavailable" : null);
+  const [watchlist, setWatchlist] = useState<string[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const inFlightRef = useRef<AbortController | null>(null);
   const lastFetchRef = useRef<number>(0);
+
+  useEffect(() => {
+    const sync = () => setWatchlist(readChartWatchlist());
+    sync();
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === CHART_WATCHLIST_STORAGE_KEY) sync();
+    };
+    window.addEventListener(CHART_WATCHLIST_UPDATED_EVENT, sync);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener(CHART_WATCHLIST_UPDATED_EVENT, sync);
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!notice) return;
+    const id = setTimeout(() => setNotice(null), 2400);
+    return () => clearTimeout(id);
+  }, [notice]);
 
   useEffect(() => {
     setData(initial);
@@ -255,7 +288,6 @@ export default function ScoutV2Client({
         clearTimer();
         return;
       }
-      // At most one immediate refresh on visibility return, debounced against focus storms
       const delay = sessionPollingDelay(dateStr, 60_000);
       if (delay !== null && Date.now() - lastFetchRef.current > 15_000) {
         void fetchSnapshot(false);
@@ -279,10 +311,11 @@ export default function ScoutV2Client({
 
   const list = useMemo(() => {
     const sigs = Array.isArray(data.signals) ? data.signals : [];
+    const q = search.trim().toUpperCase();
     return [...sigs]
-      .filter((r) => !side || r.side === side)
+      .filter((r) => (!side || r.side === side) && (!q || r.sym.includes(q)))
       .sort((a, b) => b.entry_bar.localeCompare(a.entry_bar) || a.u_rank - b.u_rank);
-  }, [data.signals, side]);
+  }, [data.signals, side, search]);
 
   const kpi = useMemo(() => {
     const n = list.length;
@@ -301,7 +334,7 @@ export default function ScoutV2Client({
     <main style={{ padding: 22, maxWidth: 1680, margin: "0 auto", color: "#e8f0ff", fontVariantNumeric: "tabular-nums" }}>
       <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
         <h1 style={{ fontSize: 22, margin: 0, fontWeight: 700 }}>
-          <span style={{ color: "#82baff" }}>◈ SCOUT V2</span> &nbsp; Unified Top-6
+          <span style={{ color: "#82baff" }}>◈ SCOUT</span>
         </h1>
         <small style={{ color: "#a4b6ce", fontSize: 13 }}>
           10:00–11:30 IST &nbsp; / &nbsp; {data.cut ? `Last cut ${data.cut} IST` : "Standby"} &nbsp; / &nbsp; OI syms: {data.summary?.oi_syms ?? 0}
@@ -324,6 +357,14 @@ export default function ScoutV2Client({
           <option value="BULL">BULL</option>
           <option value="BEAR">BEAR</option>
         </select>
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Symbol"
+          size={12}
+          style={{ background: "#172438", border: "1px solid #304259", padding: "7px 10px", borderRadius: 7, color: "#fff" }}
+        />
         <label style={{ color: "#a4b6ce", fontSize: 13, display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer" }}>
           <input type="checkbox" checked={showAfter} onChange={(e) => setShowAfter(e.target.checked)} />
           Through close
@@ -336,6 +377,9 @@ export default function ScoutV2Client({
           <RefreshCw size={13} className={refreshing ? "animate-spin" : ""} />
           Refresh
         </button>
+        {notice && (
+          <span style={{ color: "#4be1b0", fontSize: 12, fontWeight: 600 }}>{notice}</span>
+        )}
       </nav>
 
       {staleError && (
@@ -353,34 +397,73 @@ export default function ScoutV2Client({
         <span>Live Net: <b style={{ color: kpi.sumNet >= 0 ? "#4be1b0" : "#ff8597" }}>{fmtPct(kpi.sumNet)}</b></span>
       </div>
 
-      <p style={{ color: "#a4b6ce", fontSize: 12, margin: "6px 0 0" }}>
-        <b style={{ color: "#10b981" }}>EMA9 ± 1.25 ATR Shadow</b> · <b style={{ color: "#00e5ff" }}>Session VWAP</b> · <b style={{ color: "#a078ff" }}>Purple · Break</b> · <b style={{ color: "#f5bc66" }}>Gold · PDH/PDL</b> · <b style={{ color: "#ff9f43" }}>Amber · Wick-break</b> · White arrow · Entry · <b style={{ color: "#ff8597" }}>Red dash · SL 0.75%</b>
-      </p>
-
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 465px), 1fr))", gap: 12, marginTop: 15 }}>
         {list.length === 0 ? (
           <div style={{ background: "#101a29", border: "1px solid #27384d", borderRadius: 12, padding: 24, color: "#94aeca", fontSize: 14 }}>
-            {data.cut ? `No Scout V2 Unified Top-6 setups triggered on ${fmtDate(dateStr)} as of ${data.cut} IST.` : `No Scout V2 snapshot recorded for ${fmtDate(dateStr)} yet. Signals scan 10:00–11:30 IST.`}
+            {data.cut ? `No Scout setups triggered on ${fmtDate(dateStr)} as of ${data.cut} IST.` : `No Scout snapshot recorded for ${fmtDate(dateStr)} yet. Signals scan 10:00–11:30 IST.`}
           </div>
         ) : (
           list.map((r) => {
             const bull = r.side === "BULL";
+            const watched = watchlist.includes(r.sym);
             const oiTxt = bull
               ? `CE Runway +${(r.next_wall_dist ?? 0).toFixed(2)}% (${(r.nw_mult ?? 0).toFixed(2)}×)${r.wall_st ? ` · #1 CE ₹${r.wall_st}` : ""}`
               : `CE/PE +${(r.dir_pcr_shift ?? 0).toFixed(0)}%${r.wall_st ? ` · #1 PE ₹${r.wall_st}` : ""}`;
             const statusColor = r.status === "SL_HIT" ? "#ff8597" : r.status === "T2_HIT" || r.status === "T1_HIT" ? "#4be1b0" : "#82baff";
             return (
               <article key={r.id} style={{ background: "#101a29", border: "1px solid #27384d", borderRadius: 12, padding: 16, minWidth: 0 }}>
-                <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                <header style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                   <strong style={{ fontSize: 17 }}>
-                    <Link href={`/charts?symbol=${encodeURIComponent(r.sym)}`} style={{ color: "#e8f0ff", textDecoration: "none" }}>
+                    <a
+                      href={`/charts?${new URLSearchParams({ symbol: r.sym, date: r.date })}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      style={{ color: "#e8f0ff", textDecoration: "none" }}
+                      title={`Open ${r.sym} in Charts`}
+                    >
                       {r.sym}
-                    </Link>{" "}
+                    </a>{" "}
                     <span style={{ color: bull ? "#4be1b0" : "#ff8597" }}>{r.side}</span>
                   </strong>
-                  <mark style={{ background: "#213550", color: "#b5d6ff", borderRadius: 5, padding: "4px 7px", fontSize: 12 }}>
-                    #{r.u_rank} · R.FAC {Number(r.u_rfac).toFixed(2)}
-                  </mark>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                    <mark style={{ background: "#213550", color: "#b5d6ff", borderRadius: 5, padding: "4px 7px", fontSize: 12 }}>
+                      #{r.u_rank} · R.FAC {Number(r.u_rfac).toFixed(2)}
+                    </mark>
+                    <button
+                      type="button"
+                      disabled={watched}
+                      onClick={() => {
+                        setWatchlist(addChartWatchlistSymbol(r.sym));
+                        setNotice(`${r.sym} added to Charts watchlist`);
+                      }}
+                      title={watched ? "Already in Charts watchlist" : "Add to Charts watchlist"}
+                      aria-label={`Add ${r.sym} to Charts watchlist`}
+                      style={{ ...iconBtnStyle, color: watched ? "#4be1b0" : "#cbd5e1", cursor: watched ? "default" : "pointer" }}
+                    >
+                      {watched ? <Check size={12} /> : <Plus size={12} />}
+                    </button>
+                    <a
+                      href={`/charts?${new URLSearchParams({ symbol: r.sym, date: r.date })}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open in Charts"
+                      aria-label={`Open ${r.sym} in Charts`}
+                      style={iconBtnStyle}
+                    >
+                      <BarChart2 size={12} />
+                    </a>
+                    <a
+                      href={buildTradingChartsUrl(r.sym, r.sym)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="Open in TradingCharts"
+                      aria-label={`Open ${r.sym} in TradingCharts`}
+                      style={{ ...iconBtnStyle, color: "#38bdf8" }}
+                    >
+                      TC
+                      <ExternalLink size={11} />
+                    </a>
+                  </div>
                   <b style={{ color: "#82baff", fontSize: 13 }}>{fmtDate(r.date)} · {r.entry_bar}</b>
                 </header>
                 <p style={{ color: "#a4b6ce", fontSize: 12, margin: "8px 0 0" }}>
