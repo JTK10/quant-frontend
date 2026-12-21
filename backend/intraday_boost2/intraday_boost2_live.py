@@ -1,13 +1,13 @@
-"""Intraday Boost 2 — Causal Top-Movers + Slot-RF + Channel + PDH/PDL + OB Engine for VM2 (ocelot.service).
+"""Intraday Boost 2 — Causal Top-Movers + Slot-RF + RVOL + Channel + PDH/PDL + OB Engine for VM2 (ocelot.service).
 
-Strictly read-only on `/home/ubuntu/ocelot/rusty_pullback_data/v2_*.json` and `rusty_rfac` store.
+Strictly read-only on `/home/ubuntu/ocelot/rusty_pullback_data/v2_*.json`, `rusty_rfac`, and `rusty_rvol` stores.
 NEVER touches live `ocelot.duckdb`.
 
-Row tuple schema (compact 16-element array matching Intraday Boost 2 UI):
+Row tuple schema (compact 17-element array matching Intraday Boost 2 UI):
   [0]  sym       : str          Symbol (uppercase)
   [1]  close     : float        Bar close / LTP
   [2]  mv_pdc    : float        PDC Move % = (close - pdc) / pdc * 100
-  [3]  mv_0915   : float        09:15 Open Move % = (close - open_0915) / open_0915 * 100
+  [3]  mv_0915   : float        (retained slot for backward schema compat; not displayed in UI)
   [4]  mv_0920   : float        09:20 Open Move % = (close - open_0920) / open_0920 * 100
   [5]  slot_rf   : float        Causal Slot-RF = |close - open_0920| / median_prior(|close_hm - open_0920|)
   [6]  old_curr  : float        Old Curr RF = |close - open_0920| / denom
@@ -20,6 +20,8 @@ Row tuple schema (compact 16-element array matching Intraday Boost 2 UI):
   [13] pd_st     : str          PDH/PDL state: "PDH" / "PDL" / "IN" / "NA"
   [14] pd_tip    : str          Tooltip: "PDH 1234.50 / PDL 1200.00"
   [15] ob_cnt    : int | None   Unmitigated causal L=15 swing pivots + 3-bar OB (>= 0.20%) count in trade direction
+  [16] rvol      : float | None Causal same-slot 5m RVOL = bar_vol / mean_prior_20d(bar_vol_hm)
+                                (primary: rusty_rvol 20d prior-session history; fallback: prior v2_*.json sessions)
 
 Zero external dependencies beyond stdlib + ocelot's existing httpx AsyncClient.
 Fail-open, bounded atomic JSON cache in intraday_boost2_data/YYYY-MM-DD.json.
@@ -28,7 +30,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gzip
 import json
+import math
 import os
 import statistics
 import time
@@ -55,10 +59,13 @@ MAX_LEVELS = 30
 MAX_ZONES = 10
 TOP_PDC_KEEP = 40
 TOP_SLOT_KEEP = 15
+TOP_RVOL_KEEP = 15
 
 FORMING_THROTTLE_S = 20.0
 FORMING_START = "09:25"
 FORMING_END = "15:25"
+
+BarTuple = tuple[float, float, float, float, float]
 
 # Cached prior-day state for fast live 5m cuts & forming ticks (invalidated on day change)
 _day_cache: dict[str, Any] = {
@@ -67,15 +74,26 @@ _day_cache: dict[str, Any] = {
     "pdc_map": {},
     "pdhl_map": {},
     "slot_disps": {},
+    "slot_vols": {},
     "prior_series_state": {},  # sym -> pre-day EMA/ATR/pivots/OB snapshot
     "last_forming_pub": 0.0,
     "eod_published_day": None,
 }
 
 
-def parse_bars(raw_b: Any) -> dict[str, tuple[float, float, float, float]]:
-    """Parse v2_*.json per-symbol bar map into {hm: (o, h, l, c)}."""
-    out: dict[str, tuple[float, float, float, float]] = {}
+def _finite(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _unpack_bar(bar: tuple[float, ...]) -> BarTuple:
+    if len(bar) >= 5:
+        return float(bar[0]), float(bar[1]), float(bar[2]), float(bar[3]), float(bar[4])
+    return float(bar[0]), float(bar[1]), float(bar[2]), float(bar[3]), 0.0
+
+
+def parse_bars(raw_b: Any) -> dict[str, BarTuple]:
+    """Parse v2_*.json per-symbol bar map into {hm: (o, h, l, c, v)}."""
+    out: dict[str, BarTuple] = {}
     if not isinstance(raw_b, dict):
         return out
     for hm_k, vals in raw_b.items():
@@ -86,16 +104,17 @@ def parse_bars(raw_b: Any) -> dict[str, tuple[float, float, float, float]]:
                 h = float(vals[off + 1])
                 l = float(vals[off + 2])
                 c = float(vals[off + 3])
+                v = float(vals[off + 4]) if len(vals) > off + 4 and _finite(vals[off + 4]) else 0.0
             except (TypeError, ValueError, IndexError):
                 continue
             if o > 0 and c > 0:
-                out[str(hm_k)[:5]] = (o, h, l, c)
+                out[str(hm_k)[:5]] = (o, h, l, c, max(0.0, v))
     return out
 
 
-def load_pb_sessions(pb_dir: Path = PB_DIR) -> dict[str, dict[str, dict[str, tuple[float, float, float, float]]]]:
+def load_pb_sessions(pb_dir: Path = PB_DIR) -> dict[str, dict[str, dict[str, BarTuple]]]:
     """Load all v2_YYYY-MM-DD.json bar files in chronological order (read-only)."""
-    day_data: dict[str, dict[str, dict[str, tuple[float, float, float, float]]]] = {}
+    day_data: dict[str, dict[str, dict[str, BarTuple]]] = {}
     if not pb_dir.exists():
         return day_data
     for fp in sorted(pb_dir.glob("v2_*.json")):
@@ -108,6 +127,40 @@ def load_pb_sessions(pb_dir: Path = PB_DIR) -> dict[str, dict[str, dict[str, tup
             continue
         day_data[d] = {str(s).upper(): parse_bars(v) for s, v in raw.items()}
     return day_data
+
+
+def _compute_slot_rvol(
+    sym: str,
+    hm: str,
+    bar_vol: float,
+    rvol_hist: dict[str, dict[str, dict[str, float]]] | None,
+    fallback_slot_vols: dict[str, dict[str, list[float]]] | None,
+) -> float | None:
+    """Strictly causal same-slot 5m RVOL = bar_vol / mean_prior(slot_vol).
+
+    Primary source: rusty_rvol 20-session prior history (`rvol_hist[sym]`, strictly days < day).
+    Fallback source: prior `v2_*.json` session volumes for the same 5m slot (`fallback_slot_vols[sym][hm]`).
+    """
+    if not _finite(bar_vol) or bar_vol < 0:
+        return None
+    samples: list[float] = []
+    if rvol_hist:
+        sym_days = rvol_hist.get(sym)
+        if isinstance(sym_days, dict):
+            for bars in sym_days.values():
+                if isinstance(bars, dict):
+                    v = bars.get(hm)
+                    if _finite(v) and v >= 0:
+                        samples.append(float(v))
+    if not samples and fallback_slot_vols:
+        hist_v = fallback_slot_vols.get(sym, {}).get(hm) or []
+        samples = [float(v) for v in hist_v if _finite(v) and v >= 0]
+    if not samples:
+        return None
+    avg_v = sum(samples) / len(samples)
+    if avg_v <= 0:
+        return None
+    return round(bar_vol / avg_v, 2)
 
 
 def _step_indicator_state(
@@ -193,7 +246,6 @@ def _step_indicator_state(
     if bull_boxes:
         state["bull_boxes"] = bull_boxes = [[min(t, l), b] for t, b in bull_boxes if l > b]
 
-    # Bound rolling highs/lows buffer to what L=15 pivot detection actually needs (2*L + 1 = 31)
     max_keep = 2 * SWING_L + 4
     if len(highs) > max_keep * 4:
         del highs[:-max_keep]
@@ -252,7 +304,7 @@ def _clone_indicator_state(st: dict[str, Any]) -> dict[str, Any]:
 
 
 def compute_channel_and_ob(
-    day_data: dict[str, dict[str, dict[str, tuple[float, float, float, float]]]],
+    day_data: dict[str, dict[str, dict[str, tuple[float, ...]]]],
     target_days: set[str],
     target_hms: set[str] | None = None,
 ) -> tuple[dict[str, dict[str, dict[str, tuple[str, str, str]]]], dict[str, dict[str, dict[str, tuple[int, int]]]]]:
@@ -262,7 +314,7 @@ def compute_channel_and_ob(
     for d in all_days:
         for sym, bmap in day_data[d].items():
             for hm in sorted(bmap.keys()):
-                o, h, l, c = bmap[hm]
+                o, h, l, c, _ = _unpack_bar(bmap[hm])
                 series[sym].append((d, hm, o, h, l, c))
 
     ch_map: dict[str, dict[str, dict[str, tuple[str, str, str]]]] = defaultdict(lambda: defaultdict(dict))
@@ -281,24 +333,31 @@ def compute_channel_and_ob(
 
 
 def _select_compact_rows(rows: list[list[Any]]) -> list[list[Any]]:
-    """Keep Top 40 by |PDC Move %| union Top 15 by Slot-RF (matches finalized HTML rule)."""
+    """Keep Top 40 by |PDC Move %| union Top 15 by Slot-RF union Top 15 by RVOL."""
     if not rows:
         return []
     top_pdc = {r[0] for r in sorted(rows, key=lambda x: abs(x[2]), reverse=True)[:TOP_PDC_KEEP]}
     top_slot = {r[0] for r in sorted(rows, key=lambda x: x[5], reverse=True)[:TOP_SLOT_KEEP]}
-    keep = top_pdc | top_slot
+    top_rvol = {
+        r[0]
+        for r in sorted(rows, key=lambda x: float(x[16]) if len(x) > 16 and _finite(x[16]) else -1.0, reverse=True)[:TOP_RVOL_KEEP]
+        if len(r) > 16 and _finite(r[16]) and float(r[16]) > 0
+    }
+    keep = top_pdc | top_slot | top_rvol
     return [r for r in rows if r[0] in keep]
 
 
 def compute_day_cuts(
     day: str,
-    day_data: dict[str, dict[str, dict[str, tuple[float, float, float, float]]]],
+    day_data: dict[str, dict[str, dict[str, tuple[float, ...]]]],
     denoms: dict[str, float],
     check_hms: list[str] | None = None,
     include_hindsight: bool = False,
     only_hm: str | None = None,
     ch_map: dict[str, dict[str, dict[str, tuple[str, str, str]]]] | None = None,
     ob_map: dict[str, dict[str, dict[str, tuple[int, int]]]] | None = None,
+    rvol_hist: dict[str, dict[str, dict[str, float]]] | None = None,
+    rvol_today: dict[str, dict[str, float]] | None = None,
 ) -> dict[str, list[list[Any]]]:
     """Compute strictly causal cuts for `day`.
 
@@ -327,8 +386,7 @@ def compute_day_cuts(
         return {}
 
     if ch_map is None or ob_map is None:
-        # Strictly feed only days <= day (and for only_hm without hindsight, only bars <= only_hm on `day`)
-        causal_data: dict[str, dict[str, dict[str, tuple[float, float, float, float]]]] = {}
+        causal_data: dict[str, dict[str, dict[str, tuple[float, ...]]]] = {}
         for pd in prior_days:
             causal_data[pd] = day_data[pd]
         if only_hm is not None and not include_hindsight:
@@ -340,17 +398,20 @@ def compute_day_cuts(
             causal_data[day] = today_syms
         ch_map, ob_map = compute_channel_and_ob(causal_data, {day}, set(hms_to_run))
 
-    # Causal median same-slot displacement strictly from prior_days (< day)
+    # Causal median same-slot displacement & fallback same-slot volumes strictly from prior_days (< day)
     slot_disps: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    slot_vols: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     hm_set = set(hms_to_run)
     for pd in prior_days:
         for sym, bmap in day_data[pd].items():
-            o20 = bmap.get("09:20", (0.0,))[0]
-            if o20 <= 0:
-                continue
+            o20 = _unpack_bar(bmap["09:20"])[0] if "09:20" in bmap else 0.0
             for hm in hm_set:
                 if hm in bmap:
-                    slot_disps[sym][hm].append(abs(bmap[hm][3] - o20))
+                    _, _, _, bc, bv = _unpack_bar(bmap[hm])
+                    if o20 > 0:
+                        slot_disps[sym][hm].append(abs(bc - o20))
+                    if bv > 0:
+                        slot_vols[sym][hm].append(bv)
 
     # Prior day PDC + PDH/PDL strictly from prev_day
     pdc_map: dict[str, float] = {}
@@ -358,9 +419,9 @@ def compute_day_cuts(
     for sym, bmap in day_data[prev_day].items():
         if bmap:
             last_hm = max(bmap.keys())
-            pdc_map[sym] = bmap[last_hm][3]
-            highs_d = [v[1] for v in bmap.values()]
-            lows_d = [v[2] for v in bmap.values()]
+            pdc_map[sym] = _unpack_bar(bmap[last_hm])[3]
+            highs_d = [_unpack_bar(v)[1] for v in bmap.values()]
+            lows_d = [_unpack_bar(v)[2] for v in bmap.values()]
             pdhl_map[sym] = (round(max(highs_d), 2), round(min(lows_d), 2))
 
     sym_hms = {sym: sorted(bmap.keys()) for sym, bmap in today_syms.items()}
@@ -372,12 +433,17 @@ def compute_day_cuts(
             if hm not in bmap or "09:15" not in bmap or "09:20" not in bmap:
                 continue
             pdc = pdc_map.get(sym, 0.0)
-            o15 = bmap["09:15"][0]
-            o20 = bmap["09:20"][0]
+            o15 = _unpack_bar(bmap["09:15"])[0]
+            o20 = _unpack_bar(bmap["09:20"])[0]
             if pdc <= 0 or o15 <= 0 or o20 <= 0:
                 continue
 
-            c = bmap[hm][3]
+            _, _, _, c, bar_vol = _unpack_bar(bmap[hm])
+            if bar_vol <= 0 and rvol_today:
+                tv = rvol_today.get(sym, {}).get(hm)
+                if _finite(tv) and float(tv) > 0:
+                    bar_vol = float(tv)
+
             mv_pdc = (c - pdc) / pdc * 100.0
             mv_0915 = (c - o15) / o15 * 100.0
             mv_0920 = (c - o20) / o20 * 100.0
@@ -391,9 +457,11 @@ def compute_day_cuts(
             old_curr = (disp / den) if den > 1e-6 else 0.0
 
             hms_s = sym_hms[sym]
-            peak_disp = max((abs(bmap[k][3] - o20) for k in hms_s if "09:20" <= k <= hm), default=disp)
+            peak_disp = max((abs(_unpack_bar(bmap[k])[3] - o20) for k in hms_s if "09:20" <= k <= hm), default=disp)
             old_peak = (peak_disp / den) if den > 1e-6 else 0.0
             fade = (disp / peak_disp) if peak_disp > 1e-6 else 1.0
+
+            rvol_val = _compute_slot_rvol(sym, hm, bar_vol, rvol_hist, slot_vols) if bar_vol > 0 else None
 
             is_bull = mv_pdc >= 0
             if include_hindsight:
@@ -401,12 +469,12 @@ def compute_day_cuts(
                 after_keys = [k for k in hms_s if hm < k <= "15:20"]
                 if after_keys:
                     if is_bull:
-                        peak_after = max(bmap[k][1] for k in after_keys)
+                        peak_after = max(_unpack_bar(bmap[k])[1] for k in after_keys)
                         mfe: float | None = round((peak_after - c) / c * 100.0, 2)
                     else:
-                        trough_after = min(bmap[k][2] for k in after_keys)
+                        trough_after = min(_unpack_bar(bmap[k])[2] for k in after_keys)
                         mfe = round((c - trough_after) / c * 100.0, 2)
-                    c_eod = bmap[after_keys[-1]][3]
+                    c_eod = _unpack_bar(bmap[after_keys[-1]])[3]
                     eod: float | None = round(sgn * (c_eod - c) / c * 100.0, 2)
                 else:
                     mfe, eod = 0.0, 0.0
@@ -448,6 +516,7 @@ def compute_day_cuts(
                 pd_st,
                 pd_tip,
                 ob_cnt,
+                rvol_val,
             ])
 
         by_hm[hm] = _select_compact_rows(rows)
@@ -457,7 +526,7 @@ def compute_day_cuts(
 
 def compute_hindsight_map(
     day: str,
-    day_data: dict[str, dict[str, dict[str, tuple[float, float, float, float]]]],
+    day_data: dict[str, dict[str, dict[str, tuple[float, ...]]]],
     cuts: dict[str, list[list[Any]]],
 ) -> dict[str, dict[str, list[float]]]:
     """Compute post-cut [mfe, eod] hindsight overlay for all cuts of a completed session."""
@@ -477,12 +546,12 @@ def compute_hindsight_map(
             if after_keys:
                 sgn = 1.0 if is_bull else -1.0
                 if is_bull:
-                    peak_after = max(bmap[k][1] for k in after_keys)
+                    peak_after = max(_unpack_bar(bmap[k])[1] for k in after_keys)
                     mfe = (peak_after - c) / c * 100.0
                 else:
-                    trough_after = min(bmap[k][2] for k in after_keys)
+                    trough_after = min(_unpack_bar(bmap[k])[2] for k in after_keys)
                     mfe = (c - trough_after) / c * 100.0
-                c_eod = bmap[after_keys[-1]][3]
+                c_eod = _unpack_bar(bmap[after_keys[-1]])[3]
                 eod = sgn * (c_eod - c) / c * 100.0
             else:
                 mfe, eod = 0.0, 0.0
@@ -492,7 +561,7 @@ def compute_hindsight_map(
 
 
 def _ensure_prior_day_cache(day: str, pb_dir: Path = PB_DIR) -> None:
-    """Warm prior-day indicator states, PDC/PDH/PDL, and prior slot_disps once per session."""
+    """Warm prior-day indicator states, PDC/PDH/PDL, prior slot_disps, and prior slot_vols once per session."""
     if _day_cache["day"] == day:
         return
 
@@ -501,7 +570,7 @@ def _ensure_prior_day_cache(day: str, pb_dir: Path = PB_DIR) -> None:
     if not prior_days:
         _day_cache.update({
             "day": day, "prev_day": None, "pdc_map": {}, "pdhl_map": {},
-            "slot_disps": {}, "prior_series_state": {}, "eod_published_day": None,
+            "slot_disps": {}, "slot_vols": {}, "prior_series_state": {}, "eod_published_day": None,
         })
         return
 
@@ -511,19 +580,26 @@ def _ensure_prior_day_cache(day: str, pb_dir: Path = PB_DIR) -> None:
     for sym, bmap in all_sessions[prev_day].items():
         if bmap:
             last_hm = max(bmap.keys())
-            pdc_map[sym] = bmap[last_hm][3]
-            pdhl_map[sym] = (round(max(v[1] for v in bmap.values()), 2), round(min(v[2] for v in bmap.values()), 2))
+            pdc_map[sym] = _unpack_bar(bmap[last_hm])[3]
+            pdhl_map[sym] = (
+                round(max(_unpack_bar(v)[1] for v in bmap.values()), 2),
+                round(min(_unpack_bar(v)[2] for v in bmap.values()), 2),
+            )
 
     slot_disps: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    slot_vols: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     series: dict[str, list[tuple[str, str, float, float, float, float]]] = defaultdict(list)
     for pd in prior_days:
         for sym, bmap in all_sessions[pd].items():
-            o20 = bmap.get("09:20", (0.0,))[0]
+            o20 = _unpack_bar(bmap["09:20"])[0] if "09:20" in bmap else 0.0
             for hm in sorted(bmap.keys()):
-                o, h, l, c = bmap[hm]
+                o, h, l, c, bv = _unpack_bar(bmap[hm])
                 series[sym].append((pd, hm, o, h, l, c))
-                if o20 > 0 and "09:25" <= hm <= "15:20":
-                    slot_disps[sym][hm].append(abs(c - o20))
+                if "09:25" <= hm <= "15:20":
+                    if o20 > 0:
+                        slot_disps[sym][hm].append(abs(c - o20))
+                    if bv > 0:
+                        slot_vols[sym][hm].append(bv)
 
     prior_states: dict[str, dict[str, Any]] = {}
     for sym, blist in series.items():
@@ -538,6 +614,7 @@ def _ensure_prior_day_cache(day: str, pb_dir: Path = PB_DIR) -> None:
         "pdc_map": pdc_map,
         "pdhl_map": pdhl_map,
         "slot_disps": slot_disps,
+        "slot_vols": slot_vols,
         "prior_series_state": prior_states,
         "eod_published_day": None,
     })
@@ -546,10 +623,13 @@ def _ensure_prior_day_cache(day: str, pb_dir: Path = PB_DIR) -> None:
 def compute_live_single_cut(
     day: str,
     target_hm: str,
-    today_bars: dict[str, dict[str, tuple[float, float, float, float]]],
+    today_bars: dict[str, dict[str, tuple[float, ...]]],
     denoms: dict[str, float],
     active_bars: dict[str, dict[str, Any]] | None = None,
     pb_dir: Path = PB_DIR,
+    rvol_hist: dict[str, dict[str, dict[str, float]]] | None = None,
+    rvol_today: dict[str, dict[str, float]] | None = None,
+    forming_elapsed_s: float | None = None,
 ) -> list[list[Any]]:
     """Fast (<30ms) strictly causal computation for a single cut (confirmed or live forming).
 
@@ -559,7 +639,10 @@ def compute_live_single_cut(
     pdc_map = _day_cache["pdc_map"]
     pdhl_map = _day_cache["pdhl_map"]
     slot_disps = _day_cache["slot_disps"]
+    slot_vols = _day_cache["slot_vols"]
     prior_states = _day_cache["prior_series_state"]
+
+    pace = 300.0 / max(float(forming_elapsed_s), 30.0) if forming_elapsed_s and forming_elapsed_s > 0 else 1.0
 
     rows: list[list[Any]] = []
     syms = set(today_bars.keys())
@@ -567,7 +650,7 @@ def compute_live_single_cut(
         syms |= {str(s).upper() for s in active_bars.keys()}
 
     for sym in syms:
-        bmap = dict(today_bars.get(sym) or {})
+        bmap: dict[str, BarTuple] = {k: _unpack_bar(v) for k, v in (today_bars.get(sym) or {}).items()}
         if active_bars is not None:
             ab = active_bars.get(sym)
             if isinstance(ab, dict):
@@ -575,8 +658,10 @@ def compute_live_single_cut(
                 ah = float(ab.get("h") or ab.get("high") or 0)
                 al = float(ab.get("l") or ab.get("low") or 0)
                 ac = float(ab.get("c") or ab.get("close") or ab.get("ltp") or 0)
+                av = float(ab.get("v") or ab.get("volume") or 0)
                 if ao > 0 and ac > 0:
-                    bmap[target_hm] = (ao, max(ah, ao, ac), min(al, ao, ac) if al > 0 else min(ao, ac), ac)
+                    v_eff = max(0.0, av) * pace
+                    bmap[target_hm] = (ao, max(ah, ao, ac), min(al, ao, ac) if al > 0 else min(ao, ac), ac, v_eff)
 
         if target_hm not in bmap or "09:15" not in bmap or "09:20" not in bmap:
             continue
@@ -586,16 +671,20 @@ def compute_live_single_cut(
         if pdc <= 0 or o15 <= 0 or o20 <= 0:
             continue
 
-        # Advance indicator state strictly from prior_day snapshot through today's bars <= target_hm
         st = _clone_indicator_state(prior_states[sym]) if sym in prior_states else _new_indicator_state()
         ch_info = None
         ob_pair = (0, 0)
         hms_le = [k for k in sorted(bmap.keys()) if k <= target_hm]
         for k in hms_le:
-            bo, bh, bl, bc = bmap[k]
+            bo, bh, bl, bc, _ = bmap[k]
             ch_info, ob_pair = _step_indicator_state(st, day, bo, bh, bl, bc)
 
-        c = bmap[target_hm][3]
+        _, _, _, c, bar_vol = bmap[target_hm]
+        if bar_vol <= 0 and active_bars is None and rvol_today:
+            tv = rvol_today.get(sym, {}).get(target_hm)
+            if _finite(tv) and float(tv) > 0:
+                bar_vol = float(tv)
+
         mv_pdc = (c - pdc) / pdc * 100.0
         mv_0915 = (c - o15) / o15 * 100.0
         mv_0920 = (c - o20) / o20 * 100.0
@@ -610,6 +699,8 @@ def compute_live_single_cut(
         peak_disp = max((abs(bmap[k][3] - o20) for k in hms_le if "09:20" <= k <= target_hm), default=disp)
         old_peak = (peak_disp / den) if den > 1e-6 else 0.0
         fade = (disp / peak_disp) if peak_disp > 1e-6 else 1.0
+
+        rvol_val = _compute_slot_rvol(sym, target_hm, bar_vol, rvol_hist, slot_vols) if bar_vol > 0 else None
 
         is_bull = mv_pdc >= 0
         if ch_info is not None:
@@ -645,6 +736,7 @@ def compute_live_single_cut(
             pd_st,
             pd_tip,
             ob_cnt,
+            rvol_val,
         ])
 
     return _select_compact_rows(rows)
@@ -716,6 +808,17 @@ def _load_rfac_denoms(day: str) -> dict[str, float]:
         return {}
 
 
+def _load_rvol_store(day: str) -> tuple[dict[str, dict[str, dict[str, float]]], dict[str, dict[str, float]]]:
+    try:
+        import rusty_rvol
+        rvol_s = rusty_rvol._store if hasattr(rusty_rvol, "_store") and rusty_rvol._store else rusty_rvol.Store()
+        if getattr(rvol_s, "day", None) != day:
+            rvol_s.start(day)
+        return dict(getattr(rvol_s, "history", {}) or {}), dict(getattr(rvol_s, "today", {}) or {})
+    except Exception:
+        return {}, {}
+
+
 async def on_cut(
     client: Any,
     cut_ts: datetime,
@@ -736,9 +839,13 @@ async def on_cut(
     raw_bars = json.loads(pb_path.read_text(encoding="utf-8")).get("bars") or {}
     today_bars = {str(s).upper(): parse_bars(v) for s, v in raw_bars.items()}
     denoms = _load_rfac_denoms(day)
+    rvol_hist, rvol_today = _load_rvol_store(day)
 
     published_hm = bar_hm if bar_hm <= "15:20" else "15:20"
-    rows = compute_live_single_cut(day, published_hm, today_bars, denoms, active_bars=None)
+    rows = compute_live_single_cut(
+        day, published_hm, today_bars, denoms,
+        active_bars=None, rvol_hist=rvol_hist, rvol_today=rvol_today,
+    )
     local_doc = _load_local_day(day)
 
     ok = False
@@ -806,16 +913,21 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
     if not isinstance(active_bars, dict) or not active_bars:
         return None
 
-    # Determine current 5m bucket open timestamp
     bkt_min = (now_dt.minute // 5) * 5
     cur_hm = f"{now_dt.hour:02d}:{bkt_min:02d}"
     bkt_str = f"{now_dt.hour:02d}{bkt_min:02d}"
+    elapsed_s = (now_dt.minute - bkt_min) * 60 + now_dt.second
 
     raw_bars = json.loads(pb_path.read_text(encoding="utf-8")).get("bars") or {}
     today_bars = {str(s).upper(): parse_bars(v) for s, v in raw_bars.items()}
     denoms = _load_rfac_denoms(day)
+    rvol_hist, rvol_today = _load_rvol_store(day)
 
-    rows = compute_live_single_cut(day, cur_hm, today_bars, denoms, active_bars=active_bars)
+    rows = compute_live_single_cut(
+        day, cur_hm, today_bars, denoms,
+        active_bars=active_bars, rvol_hist=rvol_hist, rvol_today=rvol_today,
+        forming_elapsed_s=float(elapsed_s),
+    )
     if not rows:
         return None
 
@@ -827,7 +939,7 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
     return f"bkt={bkt_str} rows={len(rows)} ords={ok}"
 
 
-async def _run_backfill(days_filter: list[str] | None, publish_ords: bool) -> None:
+async def _run_backfill(days_filter: list[str] | None, publish_ords: bool, export_seed: str | None) -> None:
     all_sessions = load_pb_sessions(PB_DIR)
     all_days = sorted(all_sessions.keys())
     if days_filter:
@@ -848,13 +960,16 @@ async def _run_backfill(days_filter: list[str] | None, publish_ords: bool) -> No
         ords_token_fn = ocelot.ords_token
         client = httpx.AsyncClient()
 
+    seed_out: dict[str, Any] = {"days": [], "hms": CHECK_HMS, "data": {}}
     try:
         total_posted = 0
         for day in target_days:
             denoms = _load_rfac_denoms(day)
+            rvol_hist, rvol_today = _load_rvol_store(day)
             by_hm = compute_day_cuts(
                 day, all_sessions, denoms, check_hms=CHECK_HMS,
                 include_hindsight=True, ch_map=ch_map, ob_map=ob_map,
+                rvol_hist=rvol_hist, rvol_today=rvol_today,
             )
             local_doc = {
                 "date": day,
@@ -863,6 +978,9 @@ async def _run_backfill(days_filter: list[str] | None, publish_ords: bool) -> No
                 "ts": round(time.time(), 2),
             }
             _atomic_write(ROOT / f"{day}.json", local_doc)
+            seed_out["days"].append(day)
+            seed_out["data"][day] = {hm: rows for hm, rows in by_hm.items() if rows}
+
             if publish_ords and client is not None and cfg is not None and ords_token_fn is not None:
                 ok_cnt = 0
                 for hm in CHECK_HMS:
@@ -873,11 +991,19 @@ async def _run_backfill(days_filter: list[str] | None, publish_ords: bool) -> No
                     if await _publish_ords(client, cfg, ords_token_fn, payload):
                         ok_cnt += 1
                 total_posted += ok_cnt
-                print(f"  {day}: cuts={len(by_hm)} ords_posted={ok_cnt}")
+                print(f"  {day}: cuts={len(seed_out['data'][day])} ords_posted={ok_cnt}")
             else:
-                print(f"  {day}: cuts={len(by_hm)} (local cache only)")
+                print(f"  {day}: cuts={len(seed_out['data'][day])} (local cache only)")
         if publish_ords:
             print(f"Backfill complete: total ORDS cut docs posted = {total_posted}")
+        if export_seed:
+            seed_path = Path(export_seed)
+            raw_bytes = json.dumps(seed_out, separators=(",", ":"), allow_nan=False).encode("utf-8")
+            if seed_path.suffix == ".gz":
+                seed_path.write_bytes(gzip.compress(raw_bytes, compresslevel=9))
+            else:
+                seed_path.write_bytes(raw_bytes)
+            print(f"Exported seed {seed_path} ({seed_path.stat().st_size / 1024:.1f} KB, days={len(seed_out['days'])})")
     finally:
         if client is not None:
             await client.aclose()
@@ -887,19 +1013,24 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Intraday Boost 2 engine CLI")
     ap.add_argument("--backfill", action="store_true", help="Compute and cache all historical sessions")
     ap.add_argument("--publish-ords", action="store_true", help="Also publish backfilled cuts to Oracle ORDS")
+    ap.add_argument("--export-seed", help="Write compressed seed JSON (.json.gz) during backfill")
     ap.add_argument("--days", nargs="*", help="Optional subset of YYYY-MM-DD days to backfill")
     ap.add_argument("--day", help="Inspect single day YYYY-MM-DD")
     ap.add_argument("--hm", default="10:00", help="Inspect single cut HH:MM (default 10:00)")
     args = ap.parse_args()
 
     if args.backfill:
-        asyncio.run(_run_backfill(args.days, args.publish_ords))
+        asyncio.run(_run_backfill(args.days, args.publish_ords, args.export_seed))
         return
 
     if args.day:
         all_sessions = load_pb_sessions(PB_DIR)
         denoms = _load_rfac_denoms(args.day)
-        cuts = compute_day_cuts(args.day, all_sessions, denoms, include_hindsight=True, only_hm=args.hm)
+        rvol_hist, rvol_today = _load_rvol_store(args.day)
+        cuts = compute_day_cuts(
+            args.day, all_sessions, denoms, include_hindsight=True, only_hm=args.hm,
+            rvol_hist=rvol_hist, rvol_today=rvol_today,
+        )
         rows = cuts.get(args.hm) or []
         rows_sorted = sorted(rows, key=lambda r: abs(r[2]), reverse=True)
         print(json.dumps({

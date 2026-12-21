@@ -16,7 +16,7 @@ import { stockSector, TAPE_SECTOR_MEMBERS } from "@/app/intraday-boost/tape-comp
 import { NavigationToggle } from "@/app/intraday-boost/tape-shell";
 import "./intraday-boost-2.css";
 
-type RankMode = "pdc" | "o15" | "o20" | "slot" | "old";
+type RankMode = "pdc" | "o20" | "slot" | "rvol" | "old";
 type SideFilter = "ALL" | "BULL" | "BEAR";
 type ChannelFilter = "ALL" | "IH" | "IN" | "HALF";
 type PdFilter = "ALL" | "BRK" | "IN";
@@ -24,17 +24,17 @@ type ObFilter = "ALL" | "0";
 
 const RANK_IDX: Record<RankMode, number> = {
   pdc: 2,
-  o15: 3,
   o20: 4,
   slot: 5,
+  rvol: 16,
   old: 6,
 };
 
 const RANK_LABELS: Record<RankMode, string> = {
   pdc: "PDC Move %",
-  o15: "09:15 Move %",
   o20: "09:20 Move %",
   slot: "Slot-RF",
+  rvol: "RVOL",
   old: "Old Curr RF",
 };
 
@@ -272,7 +272,11 @@ export default function IntradayBoost2Client({
       });
     }
     const rIdx = RANK_IDX[rankMode];
-    rows.sort((a, b) => Math.abs(Number(b[rIdx] ?? 0)) - Math.abs(Number(a[rIdx] ?? 0)));
+    rows.sort((a, b) => {
+      const av = typeof a[rIdx] === "number" && Number.isFinite(a[rIdx] as number) ? Math.abs(a[rIdx] as number) : -1;
+      const bv = typeof b[rIdx] === "number" && Number.isFinite(b[rIdx] as number) ? Math.abs(b[rIdx] as number) : -1;
+      return bv - av;
+    });
     return rows;
   }, [rawRows, sideFilter, chFilter, pdFilter, obFilter, sectorFilter, search, rankMode]);
 
@@ -317,9 +321,9 @@ export default function IntradayBoost2Client({
       "PDH_PDL",
       "OB_Count",
       "PDC_Move_Pct",
-      "Move_0915_Pct",
       "Move_0920_Pct",
       "Slot_RF",
+      "RVOL",
       "Old_Curr_RF",
       "Old_Peak_RF",
       "Fade",
@@ -343,9 +347,9 @@ export default function IntradayBoost2Client({
         r[14],
         r[15] ?? "",
         r[2].toFixed(2),
-        r[3].toFixed(2),
         r[4].toFixed(2),
         r[5].toFixed(2),
+        typeof r[16] === "number" && Number.isFinite(r[16]) ? r[16].toFixed(2) : "",
         r[6].toFixed(2),
         r[7].toFixed(2),
         r[8].toFixed(2),
@@ -382,7 +386,7 @@ export default function IntradayBoost2Client({
             </span>
           </div>
           <div className="ib2-sub">
-            Flip between <b>PDC Move %</b>, <b>09:15 Open %</b>, <b>09:20 Open %</b>, <b>Slot-RF</b>, and{" "}
+            Flip between <b>PDC Move %</b>, <b>09:20 Open %</b>, <b>Slot-RF</b>, <b>RVOL</b>, and{" "}
             <b>Old Curr RF</b> at any 5m cut · EMA9 ± 1.25×ATR14 Channel · PDH/PDL · Causal L=15 OB.
           </div>
         </div>
@@ -683,9 +687,9 @@ export default function IntradayBoost2Client({
             {(
               [
                 ["pdc", "PDC Move %"],
-                ["o15", "09:15 Move %"],
                 ["o20", "09:20 Move %"],
                 ["slot", "Slot-RF"],
+                ["rvol", "RVOL"],
                 ["old", "Old Curr RF"],
               ] as [RankMode, string][]
             ).map(([k, lbl]) => (
@@ -830,14 +834,18 @@ export default function IntradayBoost2Client({
                 <th className={sortedCls("pdc")} onClick={() => setRankMode("pdc")}>
                   PDC Move %
                 </th>
-                <th className={sortedCls("o15")} onClick={() => setRankMode("o15")}>
-                  09:15 %
-                </th>
                 <th className={sortedCls("o20")} onClick={() => setRankMode("o20")}>
                   09:20 %
                 </th>
                 <th className={sortedCls("slot")} onClick={() => setRankMode("slot")}>
                   Slot-RF
+                </th>
+                <th
+                  className={sortedCls("rvol")}
+                  onClick={() => setRankMode("rvol")}
+                  title="Causal same-slot 5m relative volume vs 20-day prior session average"
+                >
+                  RVOL
                 </th>
                 <th className={sortedCls("old")} onClick={() => setRankMode("old")}>
                   Old Curr RF
@@ -859,7 +867,7 @@ export default function IntradayBoost2Client({
             </thead>
             <tbody>
               {shownRows.map((r, i) => {
-                const [sym, c, pdc, o15, o20, slot, oldC, oldP, fade, mfe, eod, band, chPos, pdSt, pdTip, obCnt] = r;
+                const [sym, c, pdc, , o20, slot, oldC, oldP, fade, mfe, eod, band, chPos, pdSt, pdTip, obCnt, rvol] = r;
                 const isBull = pdc >= 0;
                 const sec = stockSector(sym, sectorFilter);
                 const added = watchlist.includes(sym);
@@ -942,12 +950,6 @@ export default function IntradayBoost2Client({
                       {fmtPct(pdc)}
                     </td>
                     <td
-                      className={`ib2-mono ${hiCls("o15")}`}
-                      style={{ color: o15 >= 0 ? "var(--ib2-green)" : "var(--ib2-red)" }}
-                    >
-                      {fmtPct(o15)}
-                    </td>
-                    <td
                       className={`ib2-mono ${hiCls("o20")}`}
                       style={{ color: o20 >= 0 ? "var(--ib2-green)" : "var(--ib2-red)" }}
                     >
@@ -955,6 +957,22 @@ export default function IntradayBoost2Client({
                     </td>
                     <td className={`ib2-mono ${hiCls("slot")}`} style={{ color: "var(--ib2-cyan)" }}>
                       {slot.toFixed(2)}×
+                    </td>
+                    <td
+                      className={`ib2-mono ${hiCls("rvol")}`}
+                      style={{
+                        fontWeight: typeof rvol === "number" && rvol >= 2 ? 700 : 500,
+                        color:
+                          typeof rvol === "number"
+                            ? rvol >= 3
+                              ? "var(--ib2-green)"
+                              : rvol >= 2
+                                ? "var(--ib2-amber)"
+                                : "var(--ib2-text)"
+                            : "#475569",
+                      }}
+                    >
+                      {typeof rvol === "number" && Number.isFinite(rvol) ? `${rvol.toFixed(2)}×` : "—"}
                     </td>
                     <td className={`ib2-mono ${hiCls("old")}`} style={{ color: "var(--ib2-amber)" }}>
                       {oldC.toFixed(2)}

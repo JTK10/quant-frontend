@@ -5,11 +5,11 @@ import { getSharedOrdsToken, invalidateSharedOrdsToken } from "@/utils/aurumFeed
 import { resultCache } from "@/utils/resultCache";
 
 /**
- * Compact 16-element row tuple:
+ * Compact 17-element row tuple:
  * [0]  sym       : string
  * [1]  close     : number
  * [2]  mv_pdc    : number
- * [3]  mv_0915   : number
+ * [3]  mv_0915   : number (legacy compat; unused in UI)
  * [4]  mv_0920   : number
  * [5]  slot_rf   : number
  * [6]  old_curr  : number
@@ -22,6 +22,7 @@ import { resultCache } from "@/utils/resultCache";
  * [13] pd_st     : string          ("PDH" | "PDL" | "IN" | "NA")
  * [14] pd_tip    : string          ("PDH X.XX / PDL Y.YY")
  * [15] ob_cnt    : number | null
+ * [16] rvol      : number | null   (causal same-slot 5m RVOL)
  */
 export type Boost2RowTuple = [
   string,
@@ -39,6 +40,7 @@ export type Boost2RowTuple = [
   string,
   string,
   string,
+  number | null,
   number | null,
 ];
 
@@ -241,6 +243,7 @@ function sanitizeRow(r: unknown): Boost2RowTuple | null {
     typeof r[13] === "string" ? r[13] : "NA",
     typeof r[14] === "string" ? r[14] : "",
     optNum(r[15]),
+    r.length > 16 ? optNum(r[16]) : null,
   ];
 }
 
@@ -385,7 +388,7 @@ export async function getIntradayBoost2Payload(
               .map((r): Boost2RowTuple => [
                 r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8],
                 null, null, // NEVER hindsight on live forming bar
-                r[11], r[12], r[13], r[14], r[15],
+                r[11], r[12], r[13], r[14], r[15], r[16],
               ]);
             if (cleanForming.length) {
               liveCut = typeof formingDoc.cut === "string" ? formingDoc.cut.slice(0, 5) : ist.hm;
