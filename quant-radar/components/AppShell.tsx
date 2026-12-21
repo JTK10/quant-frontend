@@ -9,7 +9,7 @@ export default function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [navigationHidden, setNavigationHidden] = useState(false);
   const [boostHidden,setBoostHidden] = useState(false);
-  const boost = pathname === "/intraday-boost";
+  const boost = pathname === "/intraday-boost" || pathname === "/intraday-boost-2";
   useEffect(() => {
     try { setBoostHidden(localStorage.getItem("boost-nav-folded")==="1"); } catch {}
   }, []);

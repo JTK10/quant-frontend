@@ -112,6 +112,7 @@ const JaguarIcon = (props: any) => (
 const NAV_ITEMS: any[] = [
   // { href: "/rusty", icon: Cat, label: "Rusty", color: "#fb7185", rgb: "251,113,133" },
   { href: "/intraday-boost", icon: Zap, label: "Intraday Boost", color: "#22d3ee", rgb: "34,211,238" },
+  { href: "/intraday-boost-2", icon: Zap, label: "Intraday Boost 2", color: "#34d399", rgb: "52,211,153" },
   { href: "/nifty-signals", icon: Target, label: "Nifty Signals", color: "#22d3ee", rgb: "34,211,238" },
   { href: "/sector", icon: BarChart2, label: "Sector Scope", color: "#fce205", rgb: "252,226,5" },
   { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
