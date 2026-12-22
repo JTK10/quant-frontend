@@ -1,0 +1,389 @@
+"use client";
+
+import { useMemo, useState } from "react";
+import Link from "next/link";
+import { Download, PanelLeft, Plus, Radar, RefreshCw } from "lucide-react";
+import { useChartsNavigation } from "@/components/ChartsNavigation";
+import { addChartWatchlistSymbol } from "@/utils/chartWatchlist";
+import { buildTradingChartsUrl } from "@/utils/backend";
+import { TAPE_SECTOR_MEMBERS } from "@/app/intraday-boost/tape-components";
+
+export type NeoRow = {
+  hm: string;
+  sym: string;
+  side: "BULL" | "BEAR";
+  sector: string;
+  entry: number;
+  trigger: string;
+  rvol: number | null;
+  slotRf: number | null;
+  status: string;
+};
+
+type SideFilter = "ALL" | "BULL" | "BEAR";
+
+const SECTORS = ["ALL", ...Object.keys(TAPE_SECTOR_MEMBERS).sort()];
+
+export default function NeoClient({ initialDate }: { initialDate: string }) {
+  const nav = useChartsNavigation();
+  const [date, setDate] = useState(initialDate);
+  const [sideFilter, setSideFilter] = useState<SideFilter>("ALL");
+  const [sectorFilter, setSectorFilter] = useState<string>("ALL");
+  const [limit, setLimit] = useState<number>(25);
+  const [search, setSearch] = useState<string>("");
+  const [addedSym, setAddedSym] = useState<string | null>(null);
+
+  // Clean shell: no strategy logic wired yet.
+  const rows: NeoRow[] = [];
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toUpperCase();
+    return rows
+      .filter((r) => (sideFilter === "ALL" ? true : r.side === sideFilter))
+      .filter((r) => (sectorFilter === "ALL" ? true : r.sector === sectorFilter))
+      .filter((r) => (!q ? true : r.sym.includes(q) || r.sector.toUpperCase().includes(q)))
+      .slice(0, limit > 0 ? limit : rows.length);
+  }, [rows, sideFilter, sectorFilter, search, limit]);
+
+  const bulls = filtered.filter((r) => r.side === "BULL").length;
+  const bears = filtered.filter((r) => r.side === "BEAR").length;
+
+  function handleExportCsv() {
+    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Trigger", "RVOL", "SlotRF", "Status"];
+    const lines = [hdr.join(",")].concat(
+      filtered.map((r) =>
+        [date, r.hm, r.sym, r.side, r.sector, r.entry, r.trigger, r.rvol ?? "", r.slotRf ?? "", r.status].join(","),
+      ),
+    );
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `neo_${date}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+
+  function handleWatchlist(sym: string) {
+    addChartWatchlistSymbol(sym);
+    setAddedSym(sym);
+    setTimeout(() => setAddedSym((cur) => (cur === sym ? null : cur)), 1400);
+  }
+
+  return (
+    <div style={{ maxWidth: 1520, margin: "0 auto", padding: "18px 20px 56px", color: "#e2e8f0" }}>
+      {/* Header */}
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 14 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <button
+            type="button"
+            onClick={nav.toggle}
+            title={nav.hidden ? "Show sidebar" : "Fold sidebar"}
+            style={{
+              background: "#131d36",
+              color: "#94a3b8",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 8px",
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+            }}
+          >
+            <PanelLeft size={16} />
+          </button>
+          <div>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Radar size={18} color="#a78bfa" />
+              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em" }}>Neo</h1>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  padding: "3px 9px",
+                  borderRadius: 999,
+                  background: "rgba(167,139,250,0.16)",
+                  color: "#c4b5fd",
+                  border: "1px solid rgba(167,139,250,0.40)",
+                }}
+              >
+                STANDBY · SHELL READY
+              </span>
+            </div>
+            <div style={{ color: "#8ea0c0", fontSize: 12, marginTop: 3 }}>
+              Dedicated workspace for Neo signals — standard controls, charts, watchlist, and CSV export ready for strategy wiring.
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <input
+            type="date"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+            style={{
+              background: "#131d36",
+              color: "#e2e8f0",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => setDate(initialDate)}
+            style={{
+              background: "#131d36",
+              color: "#e2e8f0",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <RefreshCw size={13} /> Refresh
+          </button>
+          <button
+            type="button"
+            onClick={handleExportCsv}
+            style={{
+              background: "#131d36",
+              color: "#e2e8f0",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: 6,
+            }}
+          >
+            <Download size={13} /> CSV
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(185px,1fr))", gap: 10, marginBottom: 14 }}>
+        <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Session</div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: "#22d3ee", marginTop: 2 }}>{date.slice(5)}</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>IST market hours</div>
+        </div>
+        <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Active Signals</div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: "#e2e8f0", marginTop: 2 }}>{filtered.length}</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Filtered count</div>
+        </div>
+        <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Bull / Bear</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+            <span style={{ color: "#34d399" }}>{bulls}</span>
+            <span style={{ color: "#475569", margin: "0 6px" }}>/</span>
+            <span style={{ color: "#fb7185" }}>{bears}</span>
+          </div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Directional split</div>
+        </div>
+        <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Engine Status</div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: "#a78bfa", marginTop: 2 }}>Standby</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>No strategy logic attached</div>
+        </div>
+      </div>
+
+      {/* Controls */}
+      <div
+        style={{
+          background: "#0e1526",
+          border: "1px solid #1e2d4d",
+          borderRadius: 12,
+          padding: "12px 14px",
+          marginBottom: 14,
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 10,
+        }}
+      >
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {(["ALL", "BULL", "BEAR"] as SideFilter[]).map((s) => (
+            <button
+              key={s}
+              type="button"
+              onClick={() => setSideFilter(s)}
+              style={{
+                background: sideFilter === s ? "#22d3ee" : "#131d36",
+                color: sideFilter === s ? "#04101a" : "#e2e8f0",
+                border: `1px solid ${sideFilter === s ? "#22d3ee" : "#1e2d4d"}`,
+                borderRadius: 8,
+                padding: "6px 11px",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {s}
+            </button>
+          ))}
+          <select
+            value={sectorFilter}
+            onChange={(e) => setSectorFilter(e.target.value)}
+            style={{
+              background: "#131d36",
+              color: "#e2e8f0",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            {SECTORS.map((sec) => (
+              <option key={sec} value={sec}>
+                {sec === "ALL" ? "All Sectors" : sec}
+              </option>
+            ))}
+          </select>
+          <select
+            value={limit}
+            onChange={(e) => setLimit(Number(e.target.value))}
+            style={{
+              background: "#131d36",
+              color: "#e2e8f0",
+              border: "1px solid #1e2d4d",
+              borderRadius: 8,
+              padding: "6px 10px",
+              fontSize: 12,
+              fontWeight: 600,
+            }}
+          >
+            <option value={15}>Top 15</option>
+            <option value={25}>Top 25</option>
+            <option value={50}>Top 50</option>
+            <option value={0}>All</option>
+          </select>
+        </div>
+
+        <input
+          type="text"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search symbol or sector..."
+          style={{
+            background: "#131d36",
+            color: "#e2e8f0",
+            border: "1px solid #1e2d4d",
+            borderRadius: 8,
+            padding: "6px 11px",
+            fontSize: 12,
+            minWidth: 190,
+          }}
+        />
+      </div>
+
+      {/* Table Shell */}
+      <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, overflow: "hidden" }}>
+        <div style={{ overflowX: "auto", maxHeight: "65vh", overflowY: "auto" }}>
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+            <thead>
+              <tr style={{ background: "#0b1222", color: "#8ea0c0", textAlign: "left" }}>
+                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Trigger", "RVOL", "Slot-RF", "Status", "Actions"].map(
+                  (h) => (
+                    <th
+                      key={h}
+                      style={{
+                        position: "sticky",
+                        top: 0,
+                        background: "#0b1222",
+                        padding: "10px 10px",
+                        borderBottom: "1px solid #1e2d4d",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {h}
+                    </th>
+                  ),
+                )}
+              </tr>
+            </thead>
+            <tbody>
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={11} style={{ padding: "54px 20px", textAlign: "center", color: "#64748b" }}>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: "#94a3b8", marginBottom: 6 }}>
+                      Neo page is live and ready
+                    </div>
+                    <div style={{ fontSize: 12 }}>
+                      No strategy logic is wired yet. When you pick the logic to connect, signals will stream here with Charts, Watchlist, TradingCharts ↗, and CSV export.
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((r, idx) => (
+                  <tr key={`${r.hm}-${r.sym}-${r.side}`} style={{ borderBottom: "1px solid rgba(30,45,77,0.55)" }}>
+                    <td style={{ padding: "8px 10px", color: "#64748b" }}>{idx + 1}</td>
+                    <td style={{ padding: "8px 10px" }}>{r.hm}</td>
+                    <td style={{ padding: "8px 10px", fontWeight: 700 }}>
+                      <Link
+                        href={`/charts?symbol=${encodeURIComponent(r.sym)}&date=${encodeURIComponent(date)}`}
+                        data-mini-chart={r.sym}
+                        style={{ color: "#22d3ee", textDecoration: "none" }}
+                      >
+                        {r.sym}
+                      </Link>
+                    </td>
+                    <td style={{ padding: "8px 10px", fontWeight: 700, color: r.side === "BULL" ? "#34d399" : "#fb7185" }}>
+                      {r.side}
+                    </td>
+                    <td style={{ padding: "8px 10px", color: "#94a3b8" }}>{r.sector}</td>
+                    <td style={{ padding: "8px 10px" }}>₹{r.entry.toFixed(2)}</td>
+                    <td style={{ padding: "8px 10px" }}>{r.trigger}</td>
+                    <td style={{ padding: "8px 10px" }}>{r.rvol != null ? `${r.rvol.toFixed(2)}×` : "—"}</td>
+                    <td style={{ padding: "8px 10px" }}>{r.slotRf != null ? `${r.slotRf.toFixed(2)}×` : "—"}</td>
+                    <td style={{ padding: "8px 10px" }}>{r.status}</td>
+                    <td style={{ padding: "8px 10px", display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() => handleWatchlist(r.sym)}
+                        title="Add to Chart Watchlist"
+                        style={{
+                          background: addedSym === r.sym ? "#34d399" : "#131d36",
+                          color: addedSym === r.sym ? "#04101a" : "#e2e8f0",
+                          border: "1px solid #1e2d4d",
+                          borderRadius: 6,
+                          padding: "3px 6px",
+                          cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
+                        }}
+                      >
+                        <Plus size={12} />
+                      </button>
+                      <a
+                        href={buildTradingChartsUrl(r.sym, r.sym)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: "#94a3b8", textDecoration: "none", fontSize: 12 }}
+                      >
+                        ↗
+                      </a>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+}
