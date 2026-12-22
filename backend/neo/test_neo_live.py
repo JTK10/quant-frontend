@@ -139,6 +139,37 @@ class TestNeoLive(unittest.TestCase):
         )
         self.assertIn("ords=False", res)
 
+    def test_d2_rejects_loose_flip_between_5_and_10_pct(self):
+        """Ensure D2 strictly enforces <= -10% unwind and >= +20% surge."""
+        async def run():
+            chain_0915 = [
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 100.0, 5.0, 5.0, 20000, 20000, 100),
+            ]
+            await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 20), {},
+                {"ALPHA": {"time": "09:15", "open": 101.0, "high": 103.0, "low": 100.5, "close": 102.0, "volume": 1200}},
+                None, None, chain_rows=chain_0915,
+            )
+            await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 25), {},
+                {"ALPHA": {"time": "09:20", "open": 102.0, "high": 104.5, "low": 101.8, "close": 104.0, "volume": 1500}},
+                None, None, chain_rows=chain_0915,
+            )
+            # Only -7% unwind and +18% surge (would pass E1, MUST fail D2)
+            chain_0935 = [
+                ("09:35", "ALPHA", "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 18600, 20000, 500),
+                ("09:35", "ALPHA", "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 23600, 20000, 500),
+            ]
+            return await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 35), {},
+                {"ALPHA": {"time": "09:30", "open": 104.8, "high": 106.1, "low": 104.7, "close": 106.0, "volume": 400000}},
+                None, None, chain_rows=chain_0935,
+            )
+
+        res = asyncio.run(run())
+        self.assertIn("new=0 tot=0", res)
+
 
 if __name__ == "__main__":
     unittest.main()

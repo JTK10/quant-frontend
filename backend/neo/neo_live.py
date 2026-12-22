@@ -1,9 +1,9 @@
-"""Neo live scanner engine (Live ATM Strike-Flip v1 — Slot-RF Top 25).
+"""Neo live scanner engine (Live ATM Strike-Flip D2 — Strict Flip -10% / +20% + Slot-RF Top 50).
 
 Runs fail-open inside ocelot.py on every 5m cut using in-memory `candles` and `chain_rows`:
   - Preloads prior-day PDH/PDL, Slot-RF medians, and 20d same-slot RVOL off-loop once per session.
   - Anchors fixed-strike front-expiry OI at 09:15 (persisted to disk for mid-day restart resilience).
-  - Evaluates strictly causal first-PD-break + volume surge + fixed-strike OI flip + Slot-RF Top 25.
+  - Evaluates strictly causal first-PD-break + volume surge + strict fixed-strike OI flip + Slot-RF Top 50.
   - Updates post-entry MFE/MAE on subsequent cuts and publishes to ORDS `neo_signals`.
   - Zero live DuckDB access.
 """
@@ -37,9 +37,9 @@ MIN_TURN_CR = 3.0
 MIN_BAR_RET = 0.30
 MAX_BAR_RET = 1.50
 MIN_BASE_OI = 5000
-DEF_UNWIND_MAX = -5.0
-ATK_SURGE_MIN = 15.0
-MAX_SRF_RANK = 25
+DEF_UNWIND_MAX = -10.0
+ATK_SURGE_MIN = 20.0
+MAX_SRF_RANK = 50
 
 BarTuple = tuple[float, float, float, float, float]
 
