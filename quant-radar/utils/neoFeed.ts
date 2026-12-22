@@ -113,7 +113,10 @@ function buildDayList(seedDays: string[], todayIso: string): string[] {
 
 async function fetchLatestOrdsNeo(day: string): Promise<any | null> {
   const base = process.env.ORDS_BASE_URL || process.env.ORDS_URL;
-  const sigUrl = process.env.ORDS_SIGNALS_URL || (base ? `${base.replace(/\/$/, "")}/signals` : "");
+  const sigUrl =
+    process.env.PANTHER_SIGNALS_URL ||
+    process.env.ORDS_SIGNALS_URL ||
+    (base ? `${base.replace(/\/$/, "")}/signals` : "");
   if (!sigUrl) return null;
   const token = await getSharedOrdsToken();
   if (!token) return null;

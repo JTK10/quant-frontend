@@ -42,12 +42,15 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
   }, []);
 
   useEffect(() => {
-    if (!payload.is_live_session) return;
+    // Poll every 15s during live session, or every 30s on the latest day so pre-09:15 tabs auto-activate at open
+    const isLatestDay = payload.days.length > 0 && day === payload.days[payload.days.length - 1];
+    if (!payload.is_live_session && !isLatestDay) return;
+    const ms = payload.is_live_session ? 15_000 : 30_000;
     const id = setInterval(() => {
       void fetchDay(day, true);
-    }, 15_000);
+    }, ms);
     return () => clearInterval(id);
-  }, [day, payload.is_live_session, fetchDay]);
+  }, [day, payload.is_live_session, payload.days, fetchDay]);
 
   const selectDay = (d: string) => {
     setDay(d);

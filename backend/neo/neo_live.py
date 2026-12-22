@@ -48,8 +48,9 @@ _state: dict[str, Any] = {
     "pdhl": {},           # sym -> (pdh, pdl)
     "slot_disps": {},     # sym -> {hm: median_disp}
     "slot_vols": {},      # sym -> {hm: mean_vol}
-    "rvol_hist": {},      # sym -> {hm: {day: vol}}
+    "rvol_hist": {},      # sym -> {day: {hm: vol}}
     "live_bars": {},      # sym -> {hm: (o, h, l, c, v)}
+    "o20": {},            # sym -> 09:20 open (persisted for mid-morning restart safety)
     "oi_0915": {},        # sym -> (exp, {(k, leg): oi})
     "checked_keys": set(),  # (sym, side) first-PD-break anti-chase lockout
     "signal_keys": set(),   # (sym, side) emitted signals
@@ -138,25 +139,31 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
     if _state["day"] == day:
         return
 
+    skip_days = {"2026-10-02", "2026-11-08"}
     files = sorted(pb_dir.glob("v2_*.json")) if pb_dir.exists() else []
-    prior_files = [fp for fp in files if fp.name[3:13] < day]
+    prior_files: list[Path] = []
+    for fp in files:
+        d = fp.name[3:13]
+        if len(d) == 10 and d[4] == "-" and d[7] == "-" and d < day and d not in skip_days:
+            prior_files.append(fp)
+    prior_files = prior_files[-20:]
 
     pdhl: dict[str, tuple[float, float]] = {}
     disp_lists: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     vol_lists: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
 
-    for idx, fp in enumerate(prior_files):
+    prev_day = prior_files[-1].name[3:13] if prior_files else ""
+    for fp in prior_files:
         try:
             raw = json.loads(fp.read_text(encoding="utf-8")).get("bars") or {}
         except Exception:
             continue
-        is_prev = idx == len(prior_files) - 1
         for sym_r, raw_b in raw.items():
             sym = str(sym_r).upper()
             bmap = parse_bars(raw_b)
             if not bmap:
                 continue
-            if is_prev:
+            if len(bmap) >= 10:
                 pdhl[sym] = (max(b[1] for b in bmap.values()), min(b[2] for b in bmap.values()))
             o20 = bmap["09:20"][0] if "09:20" in bmap else 0.0
             for hm, b in bmap.items():
@@ -164,6 +171,28 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
                     disp_lists[sym][hm].append(abs(b[3] - o20))
                 if b[4] > 0:
                     vol_lists[sym][hm].append(b[4])
+
+    # Overlay full-session PDH/PDL (including 14:50-15:25) from rusty_rfac_data if available
+    if prev_day:
+        rfac_prev = OCELOT_DIR / "rusty_rfac_data" / f"{prev_day}.json"
+        if rfac_prev.exists():
+            try:
+                rfac_doc = json.loads(rfac_prev.read_text(encoding="utf-8"))
+                sym_map = rfac_doc.get("symbols") or rfac_doc.get("bars") or rfac_doc
+                if isinstance(sym_map, dict):
+                    for sym_r, rec in sym_map.items():
+                        sym = str(sym_r).upper()
+                        if not isinstance(rec, dict):
+                            continue
+                        dh = rec.get("high") or rec.get("day_high") or rec.get("pdh")
+                        dl = rec.get("low") or rec.get("day_low") or rec.get("pdl")
+                        if _finite(dh) and _finite(dl) and float(dh) > 0 and float(dl) > 0:
+                            if sym in pdhl:
+                                pdhl[sym] = (max(pdhl[sym][0], float(dh)), min(pdhl[sym][1], float(dl)))
+                            else:
+                                pdhl[sym] = (float(dh), float(dl))
+            except Exception:
+                pass
 
     slot_disps = {
         sym: {hm: statistics.median(vals) for hm, vals in hmap.items() if vals}
@@ -184,7 +213,7 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
     except Exception:
         rvol_hist = {}
 
-    # Restore persisted 09:15 OI baseline & signals if restarting mid-day
+    # Restore persisted 09:15 OI baseline (or Pallas 0915 fallback) if restarting mid-day
     oi_0915: dict[str, tuple[str, dict[tuple[float, str], float]]] = {}
     oi_fp = ROOT / f"oi0915_{day}.json"
     if oi_fp.exists():
@@ -192,10 +221,18 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
             oi_0915 = _deserialize_oi_0915(json.loads(oi_fp.read_text(encoding="utf-8")))
         except Exception:
             oi_0915 = {}
+    if not oi_0915:
+        pallas_0915 = PALLAS_DIR / f"{day.replace('-', '')}-0915.json"
+        if pallas_0915.exists():
+            try:
+                oi_0915 = _load_pallas_snap(pallas_0915)
+            except Exception:
+                oi_0915 = {}
 
     signals: list[dict[str, Any]] = []
     signal_keys: set[tuple[str, str]] = set()
     checked_keys: set[tuple[str, str]] = set()
+    o20_map: dict[str, float] = {}
     day_fp = ROOT / f"{day}.json"
     if day_fp.exists():
         try:
@@ -208,6 +245,9 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
             for item in saved.get("checked_keys") or []:
                 if isinstance(item, (list, tuple)) and len(item) >= 2:
                     checked_keys.add((str(item[0]).upper(), str(item[1]).upper()))
+            for sym_k, o_val in (saved.get("o20") or {}).items():
+                if _finite(o_val) and float(o_val) > 0:
+                    o20_map[str(sym_k).upper()] = float(o_val)
         except Exception:
             pass
 
@@ -220,7 +260,10 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
             for sym_r, raw_b in raw_t.items():
                 parsed = parse_bars(raw_b)
                 if parsed:
-                    live_bars[str(sym_r).upper()] = parsed
+                    su = str(sym_r).upper()
+                    live_bars[su] = parsed
+                    if "09:20" in parsed and su not in o20_map:
+                        o20_map[su] = parsed["09:20"][0]
         except Exception:
             pass
 
@@ -231,6 +274,7 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
         "slot_vols": slot_vols,
         "rvol_hist": rvol_hist,
         "live_bars": live_bars,
+        "o20": o20_map,
         "oi_0915": oi_0915,
         "checked_keys": checked_keys,
         "signal_keys": signal_keys,
@@ -239,16 +283,27 @@ def _warm_prior_state(day: str, pb_dir: Path = PB_DIR) -> None:
 
 
 def _slot_rvol(sym: str, hm: str, vol: float) -> float:
-    if vol <= 0:
+    if not _finite(vol) or vol <= 0:
         return 0.0
     h_sym = (_state.get("rvol_hist") or {}).get(sym) or {}
-    h_slot = h_sym.get(hm)
-    if isinstance(h_slot, dict) and h_slot:
-        vals = [float(x) for x in h_slot.values() if _finite(x) and float(x) > 0]
-        if vals:
-            return vol / (sum(vals) / len(vals))
-    elif _finite(h_slot) and float(h_slot) > 0:
-        return vol / float(h_slot)
+    if isinstance(h_sym, dict) and h_sym:
+        # Primary: rusty_rvol.Store.history shape {day: {hm: vol}}
+        samples: list[float] = []
+        for v_day in h_sym.values():
+            if isinstance(v_day, dict):
+                sv = v_day.get(hm)
+                if _finite(sv) and float(sv) > 0:
+                    samples.append(float(sv))
+        if samples:
+            return vol / (sum(samples) / len(samples))
+        # Direct hm-keyed fallback
+        h_slot = h_sym.get(hm)
+        if isinstance(h_slot, dict) and h_slot:
+            vals = [float(x) for x in h_slot.values() if _finite(x) and float(x) > 0]
+            if vals:
+                return vol / (sum(vals) / len(vals))
+        elif _finite(h_slot) and float(h_slot) > 0:
+            return vol / float(h_slot)
     avg_fb = ((_state.get("slot_vols") or {}).get(sym) or {}).get(hm, 0.0)
     return (vol / avg_fb) if avg_fb > 0 else 0.0
 
@@ -288,10 +343,11 @@ def evaluate_cut_bars(
 
     # Compute cross-sectional Slot-RF rank at bar_hm
     srf_scores: list[tuple[float, str]] = []
+    o20_cache = _state.get("o20") or {}
     for sym, bmap in live_bars.items():
-        if bar_hm not in bmap or "09:20" not in bmap:
+        if bar_hm not in bmap:
             continue
-        o20 = bmap["09:20"][0]
+        o20 = bmap["09:20"][0] if "09:20" in bmap else float(o20_cache.get(sym, 0.0))
         c = bmap[bar_hm][3]
         if o20 <= 0:
             continue
@@ -449,40 +505,53 @@ async def on_cut(
     if _state["day"] != day:
         await asyncio.to_thread(_warm_prior_state, day, PB_DIR)
 
-    # Ingest live candles directly into memory (works 09:15..15:25 regardless of v2_*.json)
+    # Ingest completed live candles directly into memory (strictly <= bar_hm, no forming bars)
     if isinstance(candles, dict):
         lb = _state["live_bars"]
+        o20_cache = _state["o20"]
         for sym_r, cobj in candles.items():
             sym = str(sym_r).strip().upper()
             if not sym or not isinstance(cobj, dict):
                 continue
             hm = str(cobj.get("time") or cobj.get("hm") or bar_hm).strip()[:5]
-            if not ("09:15" <= hm <= "15:25"):
+            if not ("09:15" <= hm <= bar_hm and hm <= "15:25"):
                 continue
             o, h, l, c = cobj.get("open"), cobj.get("high"), cobj.get("low"), cobj.get("close")
             v = cobj.get("volume", 0.0)
             if all(_finite(x) and float(x) > 0 for x in (o, h, l, c)):
                 vf = float(v) if (_finite(v) and float(v) >= 0) else 0.0
                 lb.setdefault(sym, {})[hm] = (float(o), float(h), float(l), float(c), vf)
+                if hm == "09:20":
+                    o20_cache[sym] = float(o)
 
     live_chain = extract_front_chain_map(chain_rows)
 
-    # Anchor 09:15 fixed-strike OI baseline on first morning chain capture
-    if live_chain and len(_state["oi_0915"]) < 50 and cut_hm <= "09:30":
-        for sym, rec in live_chain.items():
+    # Anchor 09:15 fixed-strike OI baseline; backfill delayed symbols (<=09:30) and strikes (<=09:25)
+    if live_chain and cut_hm <= "09:30":
+        oi_dirty = False
+        for sym, (fexp, smap) in live_chain.items():
             if sym not in _state["oi_0915"]:
-                _state["oi_0915"][sym] = rec
-        _atomic_write(ROOT / f"oi0915_{day}.json", _serialize_oi_0915(_state["oi_0915"]))
+                _state["oi_0915"][sym] = (fexp, dict(smap))
+                oi_dirty = True
+            elif cut_hm <= "09:25" and _state["oi_0915"][sym][0] == fexp:
+                smap0 = _state["oi_0915"][sym][1]
+                for k_leg, oi_v in smap.items():
+                    if k_leg not in smap0:
+                        smap0[k_leg] = oi_v
+                        oi_dirty = True
+        if oi_dirty:
+            _atomic_write(ROOT / f"oi0915_{day}.json", _serialize_oi_0915(_state["oi_0915"]))
 
     new_sigs = evaluate_cut_bars(day, bar_hm, _state["live_bars"], live_chain)
     payload = _build_payload(day, cut_hm, bar_hm)
     save_doc = dict(payload)
     save_doc["checked_keys"] = [list(k) for k in sorted(_state["checked_keys"])]
+    save_doc["o20"] = dict(_state["o20"])
     _atomic_write(ROOT / f"{day}.json", save_doc)
 
-    # Publish to ORDS when new signals arrive or on regular cuts if signals exist (plus 09:20 heartbeat)
+    # Publish to ORDS on every live cut (09:20..15:25) so the UI live badge stays fresh
     pub = False
-    if new_sigs or _state["signals"] or cut_hm in ("09:20", "15:25"):
+    if new_sigs or _state["signals"] or ("09:20" <= cut_hm <= "15:25"):
         pub = await _publish_ords(client, cfg, ords_token, payload)
 
     return f"cut={cut_hm} bar={bar_hm} new={len(new_sigs)} tot={len(_state['signals'])} oi={len(_state['oi_0915'])} ords={pub}"
