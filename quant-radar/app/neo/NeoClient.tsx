@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { Download, PanelLeft, Plus, Radar, RefreshCw } from "lucide-react";
 import { useChartsNavigation } from "@/components/ChartsNavigation";
 import { addChartWatchlistSymbol } from "@/utils/chartWatchlist";
@@ -352,13 +351,16 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
                     <td style={{ padding: "8px 10px", color: "#64748b" }}>{idx + 1}</td>
                     <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace" }}>{r.hm}</td>
                     <td style={{ padding: "8px 10px", fontWeight: 700 }}>
-                      <Link
-                        href={`/charts?symbol=${encodeURIComponent(r.sym)}&date=${encodeURIComponent(day)}`}
+                      <a
+                        href={buildTradingChartsUrl(r.sym, r.sym)}
+                        target="_blank"
+                        rel="noopener noreferrer"
                         data-mini-chart={r.sym}
+                        title={`Open ${r.sym} on TradingCharts`}
                         style={{ color: "#22d3ee", textDecoration: "none" }}
                       >
                         {r.sym}
-                      </Link>
+                      </a>
                     </td>
                     <td style={{ padding: "8px 10px", fontWeight: 700, color: r.side === "BULL" ? "#34d399" : "#fb7185" }}>
                       {r.side}
@@ -413,7 +415,20 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
                         target="_blank"
                         rel="noopener noreferrer"
                         title={`Open ${r.sym} on TradingCharts`}
-                        style={{ color: "#94a3b8", textDecoration: "none", fontSize: 12 }}
+                        style={{
+                          background: "#131d36",
+                          color: "#22d3ee",
+                          border: "1px solid #1e2d4d",
+                          borderRadius: 6,
+                          padding: "3px 9px",
+                          textDecoration: "none",
+                          fontSize: 16,
+                          fontWeight: 700,
+                          lineHeight: 1.1,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                        }}
                       >
                         ↗
                       </a>
