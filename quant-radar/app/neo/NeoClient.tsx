@@ -1,64 +1,85 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { Download, PanelLeft, Plus, Radar, RefreshCw } from "lucide-react";
 import { useChartsNavigation } from "@/components/ChartsNavigation";
 import { addChartWatchlistSymbol } from "@/utils/chartWatchlist";
 import { buildTradingChartsUrl } from "@/utils/backend";
-import { TAPE_SECTOR_MEMBERS } from "@/app/intraday-boost/tape-components";
-
-export type NeoRow = {
-  hm: string;
-  sym: string;
-  side: "BULL" | "BEAR";
-  sector: string;
-  entry: number;
-  trigger: string;
-  rvol: number | null;
-  slotRf: number | null;
-  status: string;
-};
+import { stockSector, TAPE_SECTOR_MEMBERS } from "@/app/intraday-boost/tape-components";
+import type { NeoDayPayload } from "@/utils/neoFeed";
 
 type SideFilter = "ALL" | "BULL" | "BEAR";
 
 const SECTORS = ["ALL", ...Object.keys(TAPE_SECTOR_MEMBERS).sort()];
 
-export default function NeoClient({ initialDate }: { initialDate: string }) {
+function fmtPct(v: number): string {
+  return `${v > 0 ? "+" : ""}${v.toFixed(2)}%`;
+}
+
+export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
   const nav = useChartsNavigation();
-  const [date, setDate] = useState(initialDate);
+  const [payload, setPayload] = useState<NeoDayPayload>(initial);
+  const [day, setDay] = useState<string>(initial.day);
+  const [loading, setLoading] = useState<boolean>(false);
   const [sideFilter, setSideFilter] = useState<SideFilter>("ALL");
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
-  const [limit, setLimit] = useState<number>(25);
   const [search, setSearch] = useState<string>("");
   const [addedSym, setAddedSym] = useState<string | null>(null);
 
-  // Clean shell: no strategy logic wired yet.
-  const rows: NeoRow[] = [];
+  const fetchDay = useCallback(async (targetDay: string, silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const r = await fetch(`/api/neo?day=${encodeURIComponent(targetDay)}`, { cache: "no-store" });
+      if (r.ok) {
+        const next = (await r.json()) as NeoDayPayload;
+        setPayload(next);
+      }
+    } catch {
+      // Keep last good payload
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  }, []);
 
-  const filtered = useMemo(() => {
+  useEffect(() => {
+    if (!payload.is_live_session) return;
+    const id = setInterval(() => {
+      void fetchDay(day, true);
+    }, 15_000);
+    return () => clearInterval(id);
+  }, [day, payload.is_live_session, fetchDay]);
+
+  const selectDay = (d: string) => {
+    setDay(d);
+    void fetchDay(d, false);
+  };
+
+  const rows = useMemo(() => {
     const q = search.trim().toUpperCase();
-    return rows
+    return payload.signals
+      .map((s) => ({ ...s, sector: stockSector(s.sym, sectorFilter) || "OTHER" }))
       .filter((r) => (sideFilter === "ALL" ? true : r.side === sideFilter))
       .filter((r) => (sectorFilter === "ALL" ? true : r.sector === sectorFilter))
-      .filter((r) => (!q ? true : r.sym.includes(q) || r.sector.toUpperCase().includes(q)))
-      .slice(0, limit > 0 ? limit : rows.length);
-  }, [rows, sideFilter, sectorFilter, search, limit]);
+      .filter((r) => (!q ? true : r.sym.includes(q) || r.sector.toUpperCase().includes(q)));
+  }, [payload.signals, sideFilter, sectorFilter, search]);
 
-  const bulls = filtered.filter((r) => r.side === "BULL").length;
-  const bears = filtered.filter((r) => r.side === "BEAR").length;
+  const bulls = rows.filter((r) => r.side === "BULL").length;
+  const bears = rows.filter((r) => r.side === "BEAR").length;
+  const avgMfe = rows.length ? rows.reduce((a, r) => a + r.mfe, 0) / rows.length : 0;
+  const avgMae = rows.length ? rows.reduce((a, r) => a + r.mae, 0) / rows.length : 0;
 
   function handleExportCsv() {
-    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Trigger", "RVOL", "SlotRF", "Status"];
+    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret_Pct", "RVOL", "SlotRF", "MFE", "MAE"];
     const lines = [hdr.join(",")].concat(
-      filtered.map((r) =>
-        [date, r.hm, r.sym, r.side, r.sector, r.entry, r.trigger, r.rvol ?? "", r.slotRf ?? "", r.status].join(","),
+      rows.map((r) =>
+        [r.date, r.hm, r.sym, r.side, r.sector, r.entry, r.last_px, r.ret_pct, r.rvol, r.slot_rf, r.mfe, r.mae].join(","),
       ),
     );
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `neo_${date}.csv`;
+    a.download = `neo_${day}.csv`;
     a.click();
     URL.revokeObjectURL(a.href);
   }
@@ -68,6 +89,8 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
     setAddedSym(sym);
     setTimeout(() => setAddedSym((cur) => (cur === sym ? null : cur)), 1400);
   }
+
+  const recentDays = payload.days.slice(-10);
 
   return (
     <div style={{ maxWidth: 1520, margin: "0 auto", padding: "18px 20px 56px", color: "#e2e8f0" }}>
@@ -91,48 +114,63 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
           >
             <PanelLeft size={16} />
           </button>
-          <div>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Radar size={18} color="#a78bfa" />
-              <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em" }}>Neo</h1>
-              <span
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  padding: "3px 9px",
-                  borderRadius: 999,
-                  background: "rgba(167,139,250,0.16)",
-                  color: "#c4b5fd",
-                  border: "1px solid rgba(167,139,250,0.40)",
-                }}
-              >
-                STANDBY · SHELL READY
-              </span>
-            </div>
-            <div style={{ color: "#8ea0c0", fontSize: 12, marginTop: 3 }}>
-              Dedicated workspace for Neo signals — standard controls, charts, watchlist, and CSV export ready for strategy wiring.
-            </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Radar size={18} color="#a78bfa" />
+            <h1 style={{ margin: 0, fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em" }}>Neo</h1>
+            <span
+              style={{
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: "3px 9px",
+                borderRadius: 999,
+                background: payload.is_live_session ? "rgba(52,211,153,0.16)" : "rgba(34,211,238,0.14)",
+                color: payload.is_live_session ? "#34d399" : "#22d3ee",
+                border: `1px solid ${payload.is_live_session ? "rgba(52,211,153,0.45)" : "rgba(34,211,238,0.35)"}`,
+              }}
+            >
+              {payload.is_live_session ? `LIVE · ${payload.cut} IST` : `REPLAY · ${day.slice(5)}`}
+            </span>
           </div>
         </div>
 
-        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+          {recentDays.map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => selectDay(d)}
+              style={{
+                background: d === day ? "#34d399" : "#131d36",
+                color: d === day ? "#04101a" : "#cbd5e1",
+                border: `1px solid ${d === day ? "#34d399" : "#1e2d4d"}`,
+                borderRadius: 8,
+                padding: "5px 9px",
+                fontSize: 11.5,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {d.slice(5)}
+            </button>
+          ))}
           <input
             type="date"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
+            value={day}
+            onChange={(e) => e.target.value && selectDay(e.target.value)}
             style={{
               background: "#131d36",
               color: "#e2e8f0",
               border: "1px solid #1e2d4d",
               borderRadius: 8,
-              padding: "6px 10px",
+              padding: "5px 9px",
               fontSize: 12,
               fontWeight: 600,
             }}
           />
           <button
             type="button"
-            onClick={() => setDate(initialDate)}
+            onClick={() => void fetchDay(day, false)}
+            disabled={loading}
             style={{
               background: "#131d36",
               color: "#e2e8f0",
@@ -147,7 +185,7 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
               gap: 6,
             }}
           >
-            <RefreshCw size={13} /> Refresh
+            <RefreshCw size={13} /> {loading ? "..." : "Refresh"}
           </button>
           <button
             type="button"
@@ -175,13 +213,13 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(185px,1fr))", gap: 10, marginBottom: 14 }}>
         <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
           <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Session</div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: "#22d3ee", marginTop: 2 }}>{date.slice(5)}</div>
-          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>IST market hours</div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: "#22d3ee", marginTop: 2 }}>{day.slice(5)}</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Cut {payload.cut || "—"} IST</div>
         </div>
         <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
-          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Active Signals</div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: "#e2e8f0", marginTop: 2 }}>{filtered.length}</div>
-          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Filtered count</div>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Signals</div>
+          <div style={{ fontSize: 20, fontWeight: 700, color: "#e2e8f0", marginTop: 2 }}>{rows.length}</div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Shown of {payload.signals.length}</div>
         </div>
         <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
           <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Bull / Bear</div>
@@ -193,9 +231,13 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
           <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Directional split</div>
         </div>
         <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, padding: "11px 14px" }}>
-          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Engine Status</div>
-          <div style={{ fontSize: 20, fontWeight: 700, color: "#a78bfa", marginTop: 2 }}>Standby</div>
-          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>No strategy logic attached</div>
+          <div style={{ fontSize: 11, color: "#8ea0c0", fontWeight: 600 }}>Avg MFE / MAE</div>
+          <div style={{ fontSize: 20, fontWeight: 700, marginTop: 2 }}>
+            <span style={{ color: "#34d399" }}>+{avgMfe.toFixed(2)}%</span>
+            <span style={{ color: "#475569", margin: "0 5px" }}>/</span>
+            <span style={{ color: "#fb7185" }}>-{avgMae.toFixed(2)}%</span>
+          </div>
+          <div style={{ fontSize: 11, color: "#64748b", marginTop: 2 }}>Post-entry excursion</div>
         </div>
       </div>
 
@@ -253,24 +295,6 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
               </option>
             ))}
           </select>
-          <select
-            value={limit}
-            onChange={(e) => setLimit(Number(e.target.value))}
-            style={{
-              background: "#131d36",
-              color: "#e2e8f0",
-              border: "1px solid #1e2d4d",
-              borderRadius: 8,
-              padding: "6px 10px",
-              fontSize: 12,
-              fontWeight: 600,
-            }}
-          >
-            <option value={15}>Top 15</option>
-            <option value={25}>Top 25</option>
-            <option value={50}>Top 50</option>
-            <option value={0}>All</option>
-          </select>
         </div>
 
         <input
@@ -290,13 +314,13 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
         />
       </div>
 
-      {/* Table Shell */}
+      {/* Table */}
       <div style={{ background: "#0e1526", border: "1px solid #1e2d4d", borderRadius: 12, overflow: "hidden" }}>
-        <div style={{ overflowX: "auto", maxHeight: "65vh", overflowY: "auto" }}>
+        <div style={{ overflowX: "auto", maxHeight: "66vh", overflowY: "auto" }}>
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
             <thead>
               <tr style={{ background: "#0b1222", color: "#8ea0c0", textAlign: "left" }}>
-                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Trigger", "RVOL", "Slot-RF", "Status", "Actions"].map(
+                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret %", "RVOL", "Slot-RF", "MFE", "MAE", "Actions"].map(
                   (h) => (
                     <th
                       key={h}
@@ -316,25 +340,20 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
               </tr>
             </thead>
             <tbody>
-              {filtered.length === 0 ? (
+              {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={11} style={{ padding: "54px 20px", textAlign: "center", color: "#64748b" }}>
-                    <div style={{ fontSize: 14, fontWeight: 600, color: "#94a3b8", marginBottom: 6 }}>
-                      Neo page is live and ready
-                    </div>
-                    <div style={{ fontSize: 12 }}>
-                      No strategy logic is wired yet. When you pick the logic to connect, signals will stream here with Charts, Watchlist, TradingCharts ↗, and CSV export.
-                    </div>
+                  <td colSpan={13} style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
+                    No signals for {day}.
                   </td>
                 </tr>
               ) : (
-                filtered.map((r, idx) => (
-                  <tr key={`${r.hm}-${r.sym}-${r.side}`} style={{ borderBottom: "1px solid rgba(30,45,77,0.55)" }}>
+                rows.map((r, idx) => (
+                  <tr key={r.id} style={{ borderBottom: "1px solid rgba(30,45,77,0.55)" }}>
                     <td style={{ padding: "8px 10px", color: "#64748b" }}>{idx + 1}</td>
-                    <td style={{ padding: "8px 10px" }}>{r.hm}</td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace" }}>{r.hm}</td>
                     <td style={{ padding: "8px 10px", fontWeight: 700 }}>
                       <Link
-                        href={`/charts?symbol=${encodeURIComponent(r.sym)}&date=${encodeURIComponent(date)}`}
+                        href={`/charts?symbol=${encodeURIComponent(r.sym)}&date=${encodeURIComponent(day)}`}
                         data-mini-chart={r.sym}
                         style={{ color: "#22d3ee", textDecoration: "none" }}
                       >
@@ -345,11 +364,32 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
                       {r.side}
                     </td>
                     <td style={{ padding: "8px 10px", color: "#94a3b8" }}>{r.sector}</td>
-                    <td style={{ padding: "8px 10px" }}>₹{r.entry.toFixed(2)}</td>
-                    <td style={{ padding: "8px 10px" }}>{r.trigger}</td>
-                    <td style={{ padding: "8px 10px" }}>{r.rvol != null ? `${r.rvol.toFixed(2)}×` : "—"}</td>
-                    <td style={{ padding: "8px 10px" }}>{r.slotRf != null ? `${r.slotRf.toFixed(2)}×` : "—"}</td>
-                    <td style={{ padding: "8px 10px" }}>{r.status}</td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace" }}>₹{r.entry.toFixed(2)}</td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: "#cbd5e1" }}>
+                      ₹{r.last_px.toFixed(2)}
+                    </td>
+                    <td
+                      style={{
+                        padding: "8px 10px",
+                        fontFamily: "ui-monospace,monospace",
+                        fontWeight: 700,
+                        color: r.ret_pct >= 0 ? "#34d399" : "#fb7185",
+                      }}
+                    >
+                      {fmtPct(r.ret_pct)}
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: r.rvol >= 3 ? "#34d399" : "#e2e8f0" }}>
+                      {r.rvol.toFixed(1)}×
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: "#22d3ee" }}>
+                      {r.slot_rf.toFixed(2)}× <span style={{ color: "#64748b", fontSize: 10 }}>#{r.slot_rf_rank}</span>
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", fontWeight: 700, color: r.mfe >= 1 ? "#34d399" : "#cbd5e1" }}>
+                      +{r.mfe.toFixed(2)}%
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: r.mae >= 0.6 ? "#fb7185" : "#94a3b8" }}>
+                      -{r.mae.toFixed(2)}%
+                    </td>
                     <td style={{ padding: "8px 10px", display: "flex", alignItems: "center", gap: 6 }}>
                       <button
                         type="button"
@@ -372,6 +412,7 @@ export default function NeoClient({ initialDate }: { initialDate: string }) {
                         href={buildTradingChartsUrl(r.sym, r.sym)}
                         target="_blank"
                         rel="noopener noreferrer"
+                        title={`Open ${r.sym} on TradingCharts`}
                         style={{ color: "#94a3b8", textDecoration: "none", fontSize: 12 }}
                       >
                         ↗

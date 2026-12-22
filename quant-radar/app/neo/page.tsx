@@ -1,14 +1,19 @@
+import { getNeoPayload, resolveDefaultNeoDay } from "@/utils/neoFeed";
 import NeoClient from "./NeoClient";
 
 export const dynamic = "force-dynamic";
 export const metadata = { title: "Neo | Quant Radar" };
 
-function todayIstIso(): string {
-  const now = new Date();
-  const ist = new Date(now.getTime() + 5.5 * 3600 * 1000);
-  return ist.toISOString().slice(0, 10);
+type NeoSearchParams = Promise<{ day?: string | string[]; date?: string | string[] }>;
+
+function firstParam(v: string | string[] | undefined): string | undefined {
+  return Array.isArray(v) ? v[0] : v;
 }
 
-export default function NeoPage() {
-  return <NeoClient initialDate={todayIstIso()} />;
+export default async function NeoPage({ searchParams }: { searchParams: NeoSearchParams }) {
+  const sp = await searchParams;
+  const reqDay = firstParam(sp?.day) || firstParam(sp?.date);
+  const day = reqDay && /^\d{4}-\d{2}-\d{2}$/.test(reqDay) ? reqDay : await resolveDefaultNeoDay();
+  const { payload } = await getNeoPayload(day);
+  return <NeoClient initial={payload} />;
 }
