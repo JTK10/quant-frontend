@@ -213,6 +213,68 @@ class TestIntradayBoost2(unittest.TestCase):
         self.assertIn("SYM62", kept_syms)
         self.assertLessEqual(len(kept), 70)
 
+    def test_on_cut_live_candles_after_1450_and_ords_timeout(self):
+        import asyncio
+        from datetime import datetime
+        import tempfile
+        from pathlib import Path
+        import json
+
+        orig_pb = ib2.PB_DIR
+        orig_root = ib2.ROOT
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = Path(td)
+                ib2.PB_DIR = td_p / "pb"
+                ib2.ROOT = td_p / "out"
+                ib2.PB_DIR.mkdir()
+                ib2.ROOT.mkdir()
+                ib2._day_cache["day"] = None
+                ib2._day_cache["eod_published_day"] = None
+
+                # Seed 2 prior days on disk so PDC/PDH/PDL and Slot-RF baselines exist
+                for pd_day in ("2026-12-18", "2026-12-21"):
+                    bars = {
+                        "ALPHA": {
+                            "09:15": [100, 101, 99, 100.5, 1000],
+                            "09:20": [100.5, 101.5, 100, 101, 1100],
+                            "09:25": [101, 102, 100.5, 101.5, 1200],
+                            "14:50": [101, 102, 100, 101.8, 1000],
+                            "15:20": [101.5, 102, 101, 102.0, 1500],
+                        }
+                    }
+                    (ib2.PB_DIR / f"v2_{pd_day}.json").write_text(json.dumps({"bars": bars}), encoding="utf-8")
+
+                # Simulate NO v2_2026-12-22.json on disk at all (only live candles passed to on_cut!)
+                class FakeTimeoutClient:
+                    async def post(self, *a, **kw):
+                        raise TimeoutError("simulated ORDS timeout")
+
+                async def fake_tok(client, cfg):
+                    return "tok"
+
+                async def run_sim():
+                    cfg = {"base": "http://x", "path": "/p"}
+                    c = FakeTimeoutClient()
+                    # 09:20 cut (bar 09:15) warms cache + ingests 09:15
+                    r1 = await ib2.on_cut(c, datetime(2026, 12, 22, 9, 20), {}, {"ALPHA": {"time": "09:15", "open": 102.0, "high": 103.0, "low": 101.5, "close": 102.5, "volume": 2000}}, cfg, fake_tok)
+                    # 09:25 cut (bar 09:20) ingests 09:20
+                    r2 = await ib2.on_cut(c, datetime(2026, 12, 22, 9, 25), {}, {"ALPHA": {"time": "09:20", "open": 102.5, "high": 103.5, "low": 102.0, "close": 103.0, "volume": 2200}}, cfg, fake_tok)
+                    # 14:55 cut (bar 14:50) + 15:25 cut (bar 15:20) MUST produce rows=1 and handle ORDS timeout gracefully!
+                    r3 = await ib2.on_cut(c, datetime(2026, 12, 22, 14, 55), {}, {"ALPHA": {"time": "14:50", "open": 103.0, "high": 104.5, "low": 102.8, "close": 104.2, "volume": 2500}}, cfg, fake_tok)
+                    r4 = await ib2.on_cut(c, datetime(2026, 12, 22, 15, 25), {}, {"ALPHA": {"time": "15:20", "open": 104.2, "high": 105.0, "low": 104.0, "close": 104.8, "volume": 3000}}, cfg, fake_tok)
+                    return r1, r2, r3, r4
+
+                r1, r2, r3, r4 = asyncio.run(run_sim())
+                self.assertIn("warm=09:15", r1)
+                self.assertIn("warm=09:20", r2)
+                self.assertIn("hm=14:50 rows=1 ords=False", r3)
+                self.assertIn("hm=15:20 rows=1 ords=False", r4)
+        finally:
+            ib2.PB_DIR = orig_pb
+            ib2.ROOT = orig_root
+            ib2._day_cache["day"] = None
+
 
 if __name__ == "__main__":
     unittest.main()

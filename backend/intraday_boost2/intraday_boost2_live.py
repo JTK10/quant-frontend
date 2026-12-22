@@ -76,6 +76,10 @@ _day_cache: dict[str, Any] = {
     "slot_disps": {},
     "slot_vols": {},
     "prior_series_state": {},  # sym -> pre-day EMA/ATR/pivots/OB snapshot
+    "live_bars": {},           # sym -> {hm: (o, h, l, c, v)} merged from v2_*.json + live candles
+    "pb_mtime": 0.0,
+    "denoms": {},
+    "rvol_hist": {},
     "last_forming_pub": 0.0,
     "eod_published_day": None,
 }
@@ -785,25 +789,92 @@ def _build_cut_ords_payload(
 
 
 async def _publish_ords(client: Any, cfg: dict[str, Any] | None, ords_token: Any, payload: dict[str, Any]) -> bool:
-    if not cfg:
+    if not cfg or client is None or ords_token is None:
         return False
-    tok = await ords_token(client, cfg)
-    r = await client.post(
-        cfg["base"] + cfg["path"],
-        content=json.dumps(payload, separators=(",", ":"), allow_nan=False),
-        headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"},
-        timeout=15,
-    )
-    return r.status_code in (200, 201)
+    body = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    for attempt in range(2):
+        try:
+            tok = await ords_token(client, cfg)
+            r = await client.post(
+                cfg["base"] + cfg["path"],
+                content=body,
+                headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"},
+                timeout=8,
+            )
+            if r.status_code in (200, 201):
+                return True
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(0.3)
+    return False
+
+
+def _ingest_candles_into_live_bars(day: str, bar_hm: str, candles: Any) -> int:
+    """Merge live 5m candles from ocelot.py into in-memory _day_cache['live_bars'].
+    Ensures 09:15..09:25 and 14:50..15:25 cuts always have full bars even when v2_*.json stops at 14:45.
+    """
+    if _day_cache.get("day") != day:
+        _day_cache["live_bars"] = {}
+        _day_cache["pb_mtime"] = 0.0
+    live_bars: dict[str, dict[str, BarTuple]] = _day_cache.setdefault("live_bars", {})
+    if not isinstance(candles, dict):
+        return 0
+    added = 0
+    for sym_raw, cobj in candles.items():
+        sym = str(sym_raw).strip().upper()
+        if not sym or not isinstance(cobj, dict):
+            continue
+        hm = str(cobj.get("time") or cobj.get("hm") or bar_hm).strip()[:5]
+        if not ("09:15" <= hm <= "15:25"):
+            continue
+        o, h, l, c = cobj.get("open"), cobj.get("high"), cobj.get("low"), cobj.get("close")
+        v = cobj.get("volume", 0.0)
+        if not (_finite(o) and _finite(h) and _finite(l) and _finite(c)):
+            continue
+        of, hf, lf, cf = float(o), float(h), float(l), float(c)
+        vf = float(v) if (_finite(v) and float(v) >= 0) else 0.0
+        if of > 0 and hf > 0 and lf > 0 and cf > 0:
+            live_bars.setdefault(sym, {})[hm] = (of, hf, lf, cf, vf)
+            added += 1
+    return added
+
+
+def _sync_today_bars_from_disk(day: str, pb_dir: Path = PB_DIR) -> dict[str, dict[str, BarTuple]]:
+    """Sync v2_{day}.json into _day_cache['live_bars'] ONLY if file mtime changed (zero redundant disk reads)."""
+    live_bars: dict[str, dict[str, BarTuple]] = _day_cache.setdefault("live_bars", {})
+    pb_path = pb_dir / f"v2_{day}.json"
+    if pb_path.exists():
+        try:
+            mt = pb_path.stat().st_mtime
+            if mt != float(_day_cache.get("pb_mtime") or 0.0):
+                raw_bars = json.loads(pb_path.read_text(encoding="utf-8")).get("bars") or {}
+                for s, v in raw_bars.items():
+                    su = str(s).upper()
+                    parsed = parse_bars(v)
+                    if parsed:
+                        dst = live_bars.setdefault(su, {})
+                        for hm_k, bt in parsed.items():
+                            # Prefer existing live_bars if volume present, else fill from disk
+                            if hm_k not in dst or (dst[hm_k][4] <= 0 and bt[4] > 0):
+                                dst[hm_k] = bt
+                _day_cache["pb_mtime"] = mt
+        except Exception:
+            pass
+    return live_bars
 
 
 def _load_rfac_denoms(day: str) -> dict[str, float]:
+    if _day_cache.get("day") == day and _day_cache.get("denoms"):
+        return _day_cache["denoms"]
     try:
         import rusty_rfac
         rfac_s = rusty_rfac._store if hasattr(rusty_rfac, "_store") and rusty_rfac._store else rusty_rfac.Store()
         if getattr(rfac_s, "day", None) != day:
             rfac_s.start(day)
-        return dict(getattr(rfac_s, "denoms", {}) or {})
+        out = dict(getattr(rfac_s, "denoms", {}) or {})
+        if _day_cache.get("day") == day and out:
+            _day_cache["denoms"] = out
+        return out
     except Exception:
         return {}
 
@@ -814,7 +885,13 @@ def _load_rvol_store(day: str) -> tuple[dict[str, dict[str, dict[str, float]]], 
         rvol_s = rusty_rvol._store if hasattr(rusty_rvol, "_store") and rusty_rvol._store else rusty_rvol.Store()
         if getattr(rvol_s, "day", None) != day:
             rvol_s.start(day)
-        return dict(getattr(rvol_s, "history", {}) or {}), dict(getattr(rvol_s, "today", {}) or {})
+        hist = _day_cache.get("rvol_hist") if (_day_cache.get("day") == day and _day_cache.get("rvol_hist")) else None
+        if not hist:
+            hist = dict(getattr(rvol_s, "history", {}) or {})
+            if _day_cache.get("day") == day and hist:
+                _day_cache["rvol_hist"] = hist
+        today = dict(getattr(rvol_s, "today", {}) or {})
+        return hist, today
     except Exception:
         return {}, {}
 
@@ -830,14 +907,25 @@ async def on_cut(
     """5m confirmed hook called from ocelot.py right after rusty_pullback & intraday_blast."""
     day = cut_ts.strftime("%Y-%m-%d")
     bar_hm = (cut_ts - timedelta(minutes=5)).strftime("%H:%M")
-    if not ("09:25" <= bar_hm <= "15:25"):
-        return f"skip={bar_hm}"
 
-    pb_path = PB_DIR / f"v2_{day}.json"
-    if not pb_path.exists():
-        return "no_pb_bars"
-    raw_bars = json.loads(pb_path.read_text(encoding="utf-8")).get("bars") or {}
-    today_bars = {str(s).upper(): parse_bars(v) for s, v in raw_bars.items()}
+    # Warm prior-day cache off the event loop (even on 09:15/09:20 cuts so 09:25/09:30 never times out!)
+    if _day_cache.get("day") != day:
+        await asyncio.to_thread(_ensure_prior_day_cache, day, PB_DIR)
+        _day_cache["live_bars"] = {}
+        _day_cache["pb_mtime"] = 0.0
+        _day_cache["denoms"] = {}
+        _day_cache["rvol_hist"] = {}
+
+    # Always ingest live candles (including 09:15, 09:20, and 14:50..15:20 after rusty_pullback stops!)
+    _ingest_candles_into_live_bars(day, bar_hm, candles)
+    today_bars = _sync_today_bars_from_disk(day, PB_DIR)
+
+    if not ("09:25" <= bar_hm <= "15:25"):
+        return f"warm={bar_hm} syms={len(today_bars)}"
+
+    if not today_bars:
+        return "no_bars"
+
     denoms = _load_rfac_denoms(day)
     rvol_hist, rvol_today = _load_rvol_store(day)
 
@@ -855,9 +943,9 @@ async def on_cut(
         payload = _build_cut_ords_payload(day, published_hm, rows, source="intraday_boost_2", hindsight=False, forming=False)
         ok = await _publish_ords(client, cfg, ords_token, payload)
 
-    # Once session bars finish (14:50+ when v2_*.json completes, or 15:20+ EOD), publish hindsight overlay
+    # Publish full-session EOD hindsight overlay at 15:20+ (once session closes)
     eod_ok = False
-    if bar_hm >= "14:50" and local_doc.get("cuts") and _day_cache.get("eod_published_day") != day:
+    if bar_hm >= "15:20" and local_doc.get("cuts") and _day_cache.get("eod_published_day") != day:
         hindsight_map = compute_hindsight_map(day, {day: today_bars}, local_doc["cuts"])
         local_doc["hindsight"] = hindsight_map
         eod_payload = {
@@ -880,7 +968,7 @@ async def on_cut(
         _atomic_write(ROOT / f"{day}.json", local_doc)
     if not rows and not eod_ok:
         return f"hm={published_hm} rows=0"
-    return f"hm={published_hm} rows={len(rows)} ords={ok}" + (f" eod={eod_ok}" if bar_hm >= "14:50" else "")
+    return f"hm={published_hm} rows={len(rows)} ords={ok}" + (f" eod={eod_ok}" if bar_hm >= "15:20" else "")
 
 
 async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any) -> str | None:
@@ -897,12 +985,19 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
         return None
 
     day = now_dt.strftime("%Y-%m-%d")
-    pb_path = PB_DIR / f"v2_{day}.json"
-    if not pb_path.exists():
+    if _day_cache.get("day") != day:
+        await asyncio.to_thread(_ensure_prior_day_cache, day, PB_DIR)
+        _day_cache["live_bars"] = {}
+        _day_cache["pb_mtime"] = 0.0
+        _day_cache["denoms"] = {}
+        _day_cache["rvol_hist"] = {}
+
+    today_bars = _sync_today_bars_from_disk(day, PB_DIR)
+    if not today_bars:
         return None
 
     try:
-        r = await client.get(VM1_ACTIVE_BARS_URL, timeout=5)
+        r = await client.get(VM1_ACTIVE_BARS_URL, timeout=4)
         if r.status_code != 200:
             return None
         ab_doc = r.json()
@@ -918,8 +1013,6 @@ async def tick_forming(client: Any, cfg: dict[str, Any] | None, ords_token: Any)
     bkt_str = f"{now_dt.hour:02d}{bkt_min:02d}"
     elapsed_s = (now_dt.minute - bkt_min) * 60 + now_dt.second
 
-    raw_bars = json.loads(pb_path.read_text(encoding="utf-8")).get("bars") or {}
-    today_bars = {str(s).upper(): parse_bars(v) for s, v in raw_bars.items()}
     denoms = _load_rfac_denoms(day)
     rvol_hist, rvol_today = _load_rvol_store(day)
 
