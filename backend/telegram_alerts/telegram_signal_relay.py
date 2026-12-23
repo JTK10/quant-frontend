@@ -24,6 +24,7 @@ NIFTY_H29_DIR = Path(os.environ.get('NIFTY_H29_DATA_DIR', '/home/ubuntu/ocelot/n
 RVOL_SURGE_DIR = Path(os.environ.get('RVOL_SURGE_DATA_DIR', '/home/ubuntu/ocelot/rvol_surge_data'))
 INTRADAY_BLAST_DIR = Path(os.environ.get('INTRADAY_BLAST_DATA_DIR', '/home/ubuntu/ocelot/intraday_blast_data'))
 SCOUT_V2_DIR = Path(os.environ.get('SCOUT_V2_DATA_DIR', '/home/ubuntu/ocelot/scout_v2_data'))
+NEO_DIR = Path(os.environ.get('NEO_DATA_DIR', '/home/ubuntu/ocelot/neo_data'))
 MAX_AGE = 900  # 15-minute freshness window (allows 5m cut + polling jitter, blocks stale replays)
 HM_RE = re.compile(r'^(?:09|1[0-5]):[0-5][0-9]$')
 
@@ -567,8 +568,65 @@ def scout_v2_alerts(state_doc, now, enabled_at):
     return alerts
 
 
+def neo_alerts(state_doc, now, enabled_at):
+    """Alert once per confirmed Neo Strike-Flip signal (from neo_data/YYYY-MM-DD.json)."""
+    today = day(now)
+    if not isinstance(state_doc, dict) or str(state_doc.get('date') or '') != today:
+        return []
+    signals = state_doc.get('signals')
+    if not isinstance(signals, list):
+        return []
+
+    alerts = []
+    for sig in signals[:30]:
+        if not isinstance(sig, dict):
+            continue
+        sym = str(sig.get('sym') or '').strip().upper()
+        side = str(sig.get('side') or '').strip().upper()
+        hm = str(sig.get('hm') or '').strip()[:5]
+        if not sym or side not in ('BULL', 'BEAR') or not hm:
+            continue
+        issued = cut_epoch(today, hm)
+        if issued is None or not (enabled_at <= issued <= now + 60) or (now - issued) > MAX_AGE:
+            continue
+
+        entry = sig.get('entry')
+        rvol = sig.get('rvol')
+        slot_rf = sig.get('slot_rf')
+        slot_rk = sig.get('slot_rf_rank')
+        turn_cr = sig.get('turn_cr')
+        arrow = '🟢' if side == 'BULL' else '🔴'
+
+        hdr = "⚡ NEO · STRIKE-FLIP"
+        rf_meta = []
+        if is_num(slot_rk):
+            rf_meta.append(f"#{int(slot_rk)}")
+        if is_num(slot_rf):
+            rf_meta.append(f"Slot-RF {float(slot_rf):.2f}")
+        if rf_meta:
+            hdr += f" ({' '.join(rf_meta)})"
+
+        lines = [hdr, f"{arrow} {sym} · {side} · {hm} IST"]
+        parts = []
+        if is_num(entry):
+            parts.append(f"Entry ₹{float(entry):,.2f}")
+        if is_num(rvol):
+            parts.append(f"RVOL {float(rvol):.1f}x")
+        if is_num(turn_cr):
+            parts.append(f"Turn ₹{float(turn_cr):.1f}Cr")
+        if parts:
+            lines.append(" | ".join(parts))
+        lines.append(f"https://quant-radar-ai.vercel.app/neo?date={today}")
+        alerts.append({
+            'id': f'neo|{today}|{sym}|{side}',
+            'issued': issued,
+            'text': "\n".join(lines),
+        })
+    return alerts
+
+
 class Relay:
-    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR, intraday_blast_dir=INTRADAY_BLAST_DIR, scout_v2_dir=SCOUT_V2_DIR):
+    def __init__(self, persist=True, root=ROOT, kairos_dir=KAIROS_H29_DIR, nifty_dir=NIFTY_H29_DIR, rvol_surge_dir=RVOL_SURGE_DIR, kairos_r29_dir=KAIROS_R29_DIR, intraday_blast_dir=INTRADAY_BLAST_DIR, scout_v2_dir=SCOUT_V2_DIR, neo_dir=NEO_DIR):
         self.root = Path(root)
         self.kairos_dir = Path(kairos_dir)
         self.kairos_r29_dir = Path(kairos_r29_dir)
@@ -576,6 +634,7 @@ class Relay:
         self.rvol_surge_dir = Path(rvol_surge_dir)
         self.intraday_blast_dir = Path(intraday_blast_dir)
         self.scout_v2_dir = Path(scout_v2_dir)
+        self.neo_dir = Path(neo_dir)
         if persist:
             self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / 'state.json'
@@ -686,6 +745,14 @@ class Relay:
                 alerts.extend(scout_v2_alerts(sv2_state, now, cutoff))
         except Exception as exc:
             errors['scout_v2'] = type(exc).__name__
+
+        # 7. Neo Strike-Flip (from local neo_data/YYYY-MM-DD.json)
+        try:
+            neo_state = read_state_file(self.neo_dir / f'{today}.json', limit=1_000_000)
+            if neo_state:
+                alerts.extend(neo_alerts(neo_state, now, cutoff))
+        except Exception as exc:
+            errors['neo'] = type(exc).__name__
 
         for alert in sorted(alerts, key=lambda a: (a['issued'], a['id'])):
             self.send(alert)
