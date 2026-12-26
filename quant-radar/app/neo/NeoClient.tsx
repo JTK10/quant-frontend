@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Download, PanelLeft, Plus, Radar, RefreshCw } from "lucide-react";
 import { useChartsNavigation } from "@/components/ChartsNavigation";
 import { addChartWatchlistSymbol } from "@/utils/chartWatchlist";
 import { buildTradingChartsUrl } from "@/utils/backend";
+import { sessionPollingDelay } from "@/utils/sessionPolling";
 import { stockSector, TAPE_SECTOR_MEMBERS } from "@/app/intraday-boost/tape-components";
 import type { NeoDayPayload } from "@/utils/neoFeed";
 
@@ -25,11 +26,21 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
   const [sectorFilter, setSectorFilter] = useState<string>("ALL");
   const [search, setSearch] = useState<string>("");
   const [addedSym, setAddedSym] = useState<string | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const inFlightRef = useRef<boolean>(false);
 
   const fetchDay = useCallback(async (targetDay: string, silent = false) => {
+    if (silent && inFlightRef.current) return;
+    if (!silent && abortRef.current) abortRef.current.abort();
+    const ac = new AbortController();
+    abortRef.current = ac;
+    inFlightRef.current = true;
     if (!silent) setLoading(true);
     try {
-      const r = await fetch(`/api/neo?day=${encodeURIComponent(targetDay)}`, { cache: "no-store" });
+      const r = await fetch(`/api/neo?day=${encodeURIComponent(targetDay)}`, {
+        cache: silent ? "default" : "no-store",
+        signal: ac.signal,
+      });
       if (r.ok) {
         const next = (await r.json()) as NeoDayPayload;
         setPayload(next);
@@ -37,20 +48,47 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
     } catch {
       // Keep last good payload
     } finally {
+      inFlightRef.current = false;
       if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    // Poll every 15s during live session, or every 30s on the latest day so pre-09:15 tabs auto-activate at open
-    const isLatestDay = payload.days.length > 0 && day === payload.days[payload.days.length - 1];
-    if (!payload.is_live_session && !isLatestDay) return;
-    const ms = payload.is_live_session ? 15_000 : 30_000;
-    const id = setInterval(() => {
-      void fetchDay(day, true);
-    }, ms);
-    return () => clearInterval(id);
-  }, [day, payload.is_live_session, payload.days, fetchDay]);
+    let timerId: number | null = null;
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    const schedule = () => {
+      clearTimer();
+      if (typeof document !== "undefined" && document.hidden) return;
+      const delay = sessionPollingDelay(day, 60_000);
+      if (delay === null) return;
+      timerId = window.setTimeout(async () => {
+        if (typeof document === "undefined" || !document.hidden) {
+          await fetchDay(day, true);
+        }
+        schedule();
+      }, delay);
+    };
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        clearTimer();
+      } else {
+        if (sessionPollingDelay(day, 60_000) !== null) void fetchDay(day, true);
+        schedule();
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearTimer();
+      document.removeEventListener("visibilitychange", onVis);
+      abortRef.current?.abort();
+    };
+  }, [day, fetchDay]);
 
   const selectDay = (d: string) => {
     setDay(d);
@@ -72,10 +110,10 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
   const avgMae = rows.length ? rows.reduce((a, r) => a + r.mae, 0) / rows.length : 0;
 
   function handleExportCsv() {
-    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret_Pct", "RVOL", "SlotRF", "MFE", "MAE"];
+    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret_Pct", "RVOL", "SlotRF", "EMA_ATR", "Breadth_Pct", "MFE", "MAE"];
     const lines = [hdr.join(",")].concat(
       rows.map((r) =>
-        [r.date, r.hm, r.sym, r.side, r.sector, r.entry, r.last_px, r.ret_pct, r.rvol, r.slot_rf, r.mfe, r.mae].join(","),
+        [r.date, r.hm, r.sym, r.side, r.sector, r.entry, r.last_px, r.ret_pct, r.rvol, r.slot_rf, r.ema_atr ?? "", r.breadth_pct ?? "", r.mfe, r.mae].join(","),
       ),
     );
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -322,7 +360,7 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
             <thead>
               <tr style={{ background: "#0b1222", color: "#8ea0c0", textAlign: "left" }}>
-                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret %", "RVOL", "Slot-RF", "MFE", "MAE", "Actions"].map(
+                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret %", "RVOL", "Slot-RF", "EMA ATR", "Breadth", "MFE", "MAE", "Actions"].map(
                   (h) => (
                     <th
                       key={h}
@@ -344,7 +382,7 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={13} style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
+                  <td colSpan={15} style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
                     No signals for {day}.
                   </td>
                 </tr>
@@ -388,6 +426,12 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
                     </td>
                     <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: "#22d3ee" }}>
                       {r.slot_rf.toFixed(2)}× <span style={{ color: "#64748b", fontSize: 10 }}>#{r.slot_rf_rank}</span>
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: r.ema_atr != null && r.ema_atr <= 1.25 ? "#34d399" : "#94a3b8" }}>
+                      {r.ema_atr != null ? r.ema_atr.toFixed(2) : "—"}
+                    </td>
+                    <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: "#cbd5e1" }}>
+                      {r.breadth_pct != null ? `${r.breadth_pct.toFixed(1)}%` : "—"}
                     </td>
                     <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", fontWeight: 700, color: r.mfe >= 1 ? "#34d399" : "#cbd5e1" }}>
                       +{r.mfe.toFixed(2)}%

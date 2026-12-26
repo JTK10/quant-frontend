@@ -79,6 +79,8 @@ export interface KairosNeoPayload {
     skipped: number;
     wins: number;
     net_inr: number;
+    circuit_breaker?: boolean;
+    circuit_reason?: string | null;
   };
   positions: KairosNeoPosition[];
   skipped: KairosNeoSkipped[];
@@ -120,7 +122,7 @@ export async function getKairosNeoPayload(dateStr: string): Promise<KairosNeoPay
           date: dateStr,
           cut: "—",
           ts: 0,
-          version: "kairos-neo-v1-paper",
+          version: "kairos-neo-v2-paper",
           is_live_session: isLive,
           summary: { total: 0, open: 0, closed: 0, skipped: 0, wins: 0, net_inr: 0 },
           positions: [],
@@ -173,7 +175,7 @@ export async function getKairosNeoPayload(dateStr: string): Promise<KairosNeoPay
           date: dateStr,
           cut: "—",
           ts: 0,
-          version: "kairos-neo-v1-paper",
+          version: "kairos-neo-v2-paper",
           is_live_session: isLive,
           summary: { total: 0, open: 0, closed: 0, skipped: 0, wins: 0, net_inr: 0 },
           positions: [],
@@ -190,7 +192,7 @@ export async function getKairosNeoPayload(dateStr: string): Promise<KairosNeoPay
         date: String(best.date || dateStr),
         cut: String(best.cut || "—"),
         ts: Number(best.ts || 0),
-        version: String(best.version || "kairos-neo-v1-paper"),
+        version: String(best.version || "kairos-neo-v2-paper"),
         is_live_session: isLive,
         summary: {
           total: Number(s.total ?? positions.length),
@@ -199,6 +201,8 @@ export async function getKairosNeoPayload(dateStr: string): Promise<KairosNeoPay
           skipped: Number(s.skipped ?? skipped.length),
           wins: Number(s.wins ?? 0),
           net_inr: Number(s.net_inr ?? 0),
+          circuit_breaker: Boolean(s.circuit_breaker ?? false),
+          circuit_reason: s.circuit_reason ? String(s.circuit_reason) : null,
         },
         positions,
         skipped,

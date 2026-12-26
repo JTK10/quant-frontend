@@ -17,6 +17,8 @@ export interface NeoSignalItem {
   slot_rf: number;
   slot_rf_rank: number;
   turn_cr: number;
+  ema_atr?: number | null;
+  breadth_pct?: number | null;
   mfe: number;
   mae: number;
 }
@@ -162,9 +164,9 @@ export async function getNeoPayload(day: string): Promise<{ payload: NeoDayPaylo
   const isWkday = ist.weekday !== "Sat" && ist.weekday !== "Sun";
   const mins = ist.hh * 60 + ist.mm;
   const isLive = isToday && isWkday && mins >= 9 * 60 + 15 && mins <= 15 * 60 + 35;
-  const ttlMs = isLive ? 10_000 : isToday ? 30_000 : 300_000;
-  const maxAgeSec = isLive ? 10 : isToday ? 30 : 300;
-  const swrSec = isLive ? 15 : 120;
+  const ttlMs = isLive ? 15_000 : isToday ? 30_000 : 300_000;
+  const maxAgeSec = isLive ? 15 : isToday ? 30 : 3600;
+  const swrSec = isLive ? 30 : 86400;
 
   const payload = await dayCache(day, ttlMs, async () => {
     const seed = await loadSeed();
@@ -197,6 +199,8 @@ export async function getNeoPayload(day: string): Promise<{ payload: NeoDayPaylo
           slot_rf: Number(s.slot_rf || 0),
           slot_rf_rank: Number(s.slot_rf_rank || 0),
           turn_cr: Number(s.turn_cr || 0),
+          ema_atr: s.ema_atr != null && Number.isFinite(Number(s.ema_atr)) ? Number(s.ema_atr) : null,
+          breadth_pct: s.breadth_pct != null && Number.isFinite(Number(s.breadth_pct)) ? Number(s.breadth_pct) : null,
           mfe: Number(s.mfe || 0),
           mae: Number(s.mae || 0),
         }))

@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, ExternalLink, Layers, ShieldAlert, Wallet } from "lucide-react";
 import { buildTradingChartsUrl } from "@/utils/backend";
+import { sessionPollingDelay } from "@/utils/sessionPolling";
 import type { KairosNeoPayload, KairosNeoPosition, KairosNeoTracker } from "@/utils/kairosNeoFeed";
 import styles from "./kairos.module.css";
 
@@ -36,26 +37,70 @@ function shade(v: number): string {
 
 export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }) {
   const [data, setData] = useState<KairosNeoPayload>(initial);
+  const inFlightRef = useRef<boolean>(false);
+  const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     setData(initial);
   }, [initial]);
 
-  useEffect(() => {
-    if (!data.is_live_session) return;
-    const id = window.setInterval(async () => {
-      try {
-        const r = await fetch(`/api/kairos-neo?date=${encodeURIComponent(data.date)}`, { cache: "no-store" });
-        if (r.ok) {
-          const next = (await r.json()) as KairosNeoPayload;
-          setData(next);
-        }
-      } catch {
-        // Retain last good snapshot
+  const pollOnce = useCallback(async (targetDate: string) => {
+    if (inFlightRef.current) return;
+    const ac = new AbortController();
+    abortRef.current = ac;
+    inFlightRef.current = true;
+    try {
+      const r = await fetch(`/api/kairos-neo?date=${encodeURIComponent(targetDate)}`, {
+        cache: "default",
+        signal: ac.signal,
+      });
+      if (r.ok) {
+        const next = (await r.json()) as KairosNeoPayload;
+        setData(next);
       }
-    }, 15_000);
-    return () => window.clearInterval(id);
-  }, [data.date, data.is_live_session]);
+    } catch {
+      // Retain last good snapshot
+    } finally {
+      inFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    let timerId: number | null = null;
+    const clearTimer = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        timerId = null;
+      }
+    };
+    const schedule = () => {
+      clearTimer();
+      if (typeof document !== "undefined" && document.hidden) return;
+      const delay = sessionPollingDelay(data.date, 60_000);
+      if (delay === null) return;
+      timerId = window.setTimeout(async () => {
+        if (typeof document === "undefined" || !document.hidden) {
+          await pollOnce(data.date);
+        }
+        schedule();
+      }, delay);
+    };
+    const onVis = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        clearTimer();
+      } else {
+        if (sessionPollingDelay(data.date, 60_000) !== null) void pollOnce(data.date);
+        schedule();
+      }
+    };
+    schedule();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearTimer();
+      document.removeEventListener("visibilitychange", onVis);
+      abortRef.current?.abort();
+    };
+  }, [data.date, pollOnce]);
 
   const unrealized = data.positions
     .filter((p) => p.primary.status === "OPEN")
@@ -72,10 +117,10 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
   };
 
   const shadows = [
-    shadowStats("primary", "Primary · EMA9 [5m]", "Active paper exit · −20% 2-poll BID SL"),
+    shadowStats("primary", "Primary · EMA9 + SpikeLock", "+50% arm / −20% peak giveback · −20% 2-poll BID SL"),
     shadowStats("shadow_a", "Shadow A · EMA13 [5m]", "Wider trend trail on 5m option bar"),
     shadowStats("shadow_b", "Shadow B · ST(10, 2.0) [3m]", "3m SuperTrend flip on option chart"),
-    shadowStats("shadow_c", "Shadow C · EMA9 + SpikeLock", "+50% arm / −20% off peak giveback"),
+    shadowStats("shadow_c", "Shadow C · Pure EMA9 [5m]", "Standard 5m EMA9 trail without SpikeLock"),
   ];
 
   return (
@@ -83,6 +128,11 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
       {data.error && (
         <div className={styles.notice} style={{ borderColor: "rgba(251,113,133,0.4)", color: "#fda4af" }}>
           <AlertTriangle size={14} /> {data.error}
+        </div>
+      )}
+      {data.summary.circuit_breaker && (
+        <div className={styles.notice} style={{ borderColor: "rgba(251,191,36,0.45)", color: "#fde68a" }}>
+          <ShieldAlert size={14} /> Daily Circuit Breaker Active ({data.summary.circuit_reason || "DAILY_CB"}) — new entries paused for {data.date}.
         </div>
       )}
 
@@ -165,7 +215,7 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
             1-LOT PAPER POSITIONS ({data.positions.length}) · {data.date}
           </span>
           <span style={{ fontSize: 11, color: "#64748b" }}>
-            MIN DTE 5 · SPREAD ≤ 2.5% · 15S BID SL −20% (2-POLL) / −25% FLASH
+            MIN DTE 5 · SPREAD ≤ 2.0% · MAX OPEN 3 · DAILY CB (−35% / 2 STOPS) · 15S BID SL −20%
           </span>
         </div>
 
@@ -173,7 +223,7 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
           <div style={{ padding: "36px 20px", textAlign: "center", color: "#94a3b8", fontSize: 13 }}>
             {data.source === "ords"
               ? `No Kairos-Neo paper trades fired on ${data.date} yet (last cut ${data.cut} IST).`
-              : `Standing by for ${data.date} Neo D2 signals (paper engine runs 09:30–14:30 IST).`}
+              : `Standing by for ${data.date} Neo-Carbon V2 signals (paper engine runs 09:25–14:30 IST).`}
           </div>
         ) : (
           <div style={{ overflowX: "auto" }}>

@@ -1,31 +1,26 @@
-"""Kairos-Neo v1 — 1-Lot Paper Options Engine Powered by Live Neo D2 Signals.
+"""Kairos-Neo V2 — 1-Lot Paper Options Engine Powered by Live Neo-Carbon V2 Dynamic Signals.
 
-Implements Neon's Conditional-GO audit spec (2026-12-23):
-  - Primary Exit  : OPT_EMA9_SL20 [5m] (session-seeded EMA9 from 09:15, clipped 09:15 <= hm < 15:30)
+Upgraded to the 72-session verified Neo-Carbon V2 Dynamic + Kairos champion spec:
+  - Primary Exit  : OPT_EMA9_SPIKELOCK_50_20 [5m] (EMA9 + SpikeLock +50% arm / -20% giveback + 15s BID SL)
   - Shadow A      : OPT_EMA13_SL20 [5m]
   - Shadow B      : OPT_ST10_2.0 [3m] (SuperTrend(10, 2.0) on 3m option candles)
-  - Shadow C      : OPT_EMA9_SL20 [5m] + SpikeLock(+50% arm / -20% giveback)
+  - Shadow C      : OPT_EMA9_SL20 [5m] (pure EMA9 without SpikeLock)
 
-Hardened Live Microstructure & Safety Rules:
-  1. Nearest-ATM strike picker: min(valid_strikes, key=lambda s: abs(s - spot)) on active expiry
-     with MIN_DTE = 5 calendar days (auto-rolls to next monthly expiry when front DTE < 5).
-  2. Entry liquidity gates (else SKIP_LIQ logged):
+Hardened Live Microstructure & Regime Safety Guardrails:
+  1. DTE >= 5 Auto-Roll (`MIN_DTE = 5`): Nearest-ATM strike picker argmin(|strike - spot|) on nearest
+     active expiry with DTE >= 5 calendar days (auto-rolls to next monthly expiry in expiry week).
+  2. Tight Spread & Liquidity Guard (`MAX_SPREAD_PCT = 2.0%`):
        - bid > 0 and ask > 0 and ask >= bid
-       - (ask - bid) / mid <= 0.025 (MAX_SPREAD_PCT = 2.5%)
+       - (ask - bid) / mid <= 2.0% (MAX_SPREAD_PCT = 2.0)
        - ask >= 2.0 (hard floor; flags WARN_CHEAP if ask < 3.0)
        - preceding 5m option volume >= 5 * lot_size
-  3. Zero-volume bar guard: if a completed 5m option bar has vol == 0, carry EMA forward using
-     live mid = (bid + ask) / 2 and never fire an EMA exit on a stale print while bid >= ema.
-  4. Overhead-EMA guard (SIEMENS Dec 16 fix): track armed_above_ema = any(close >= ema9).
-     Skip EMA exit on bars_held == 0. For bars_held in (1, 2), hold if rising green candle
-     (close > open) and not yet armed_above_ema. Normal close < ema9 once bars_held >= 3 or
-     close <= open or armed_above_ema.
-  5. Hard 15s disaster -20% SL checked against live BID (never LTP):
-       - 2 consecutive 15s polls (30s) with bid <= entry_fill * 0.80, OR
-       - immediate flash-crash exit if bid <= entry_fill * 0.75.
-  6. True post-charge reporting: net_pct = (net_inr / cap_inr) * 100, separate in_trade_mae_pct
-     and eod_mae_pct, plus live entry/exit bid, ask, spread_pct, dte, and charges_inr.
-  7. Lightweight, fail-open, zero extra processes, zero DuckDB access, atomic state persistence.
+  3. Portfolio Concurrency & Daily Loss Circuit Breaker:
+       - Max 3 concurrent open primary positions (`MAX_CONCURRENT_POS = 3`; else `SKIP_RISK:MAX_OPEN_3`).
+       - Daily Circuit Breaker: halts new entries for the rest of the session (`SKIP_RISK:DAILY_CIRCUIT_BREAKER`)
+         if today's closed primary trades hit >= 2 full stops (`net_pct <= -18.0%` or `DISASTER_SL_20` / `FLASH_SL_25`)
+         OR cumulative realized `sum(net_inr) <= -35%` of mean 1-lot slot capital.
+  4. Zero-volume phantom-bar guard + SIEMENS overhead-EMA guard + 15s live-BID -20% (2-poll) / -25% flash SL.
+  5. True post-charge reporting: net_pct = (net_inr / cap_inr) * 100, separate in_trade_mae_pct and eod_mae_pct.
 """
 from __future__ import annotations
 
@@ -43,26 +38,31 @@ from typing import Any, Callable
 IST = timezone(timedelta(hours=5, minutes=30))
 SOURCE = "kairos_neo"
 CAP = "KAIROS_NEO"
-ENGINE_VERSION = "kairos-neo-v1-paper"
+ENGINE_VERSION = "kairos-neo-v2-paper"
 
 OCELOT_DIR = Path(os.environ.get("OCELOT_DIR", "/home/ubuntu/ocelot"))
 DATA_DIR = OCELOT_DIR / "kairos_neo_data"
 TOKENS_PATH = OCELOT_DIR / "tokens.json"
 INSTRUMENT_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
-# --- Strategy & Safety Constants ---
+# --- Strategy & Regime Safety Constants ---
 MIN_DTE = 5
-MAX_SPREAD_PCT = 2.5          # percent
+MAX_SPREAD_PCT = 2.0          # tightened to 2.0% round-trip spread guard
 MIN_ASK_HARD = 2.0            # INR hard floor
 WARN_CHEAP_ASK = 3.0          # INR warning flag
 MIN_PREV_5M_LOTS = 5          # anti-phantom-bar volume gate
+
+MAX_CONCURRENT_POS = 3        # max simultaneous open positions
+DAILY_MAX_FULL_STOPS = 2      # halt new entries after 2 full stops in one day
+FULL_STOP_NET_PCT = -18.0     # threshold counting as a full stop
+DAILY_LOSS_CAP_FRAC = -0.35   # -35% of mean 1-lot slot capital halts new entries for the day
 
 HARD_SL_PCT = -20.0           # -20% on option bid (2 consecutive 15s polls)
 FLASH_SL_PCT = -25.0          # -25% on option bid (immediate 1-poll exit)
 SL_CONFIRM_POLLS = 2
 
-SPIKE_LOCK_ARM_PCT = 50.0     # Shadow C only
-SPIKE_LOCK_GIVEBACK = 0.20    # Shadow C only (20% off peak)
+SPIKE_LOCK_ARM_PCT = 50.0     # Primary exit (+50% arm / -20% off peak giveback)
+SPIKE_LOCK_GIVEBACK = 0.20
 
 EOD_SQUARE_OFF_IST = "15:15"
 SESSION_START_HM = "09:15"
@@ -71,7 +71,7 @@ SESSION_END_EXCL_HM = "15:30"  # Strictly clip Upstox 15:30-15:44 post-close bar
 _state: dict[str, Any] = {
     "day": None,
     "positions": [],          # active + closed primary trades (with embedded shadow_a/b/c)
-    "skipped": [],            # SKIP_LIQ / SKIP_NO_CONTRACT audit log
+    "skipped": [],            # SKIP_LIQ / SKIP_NO_CONTRACT / SKIP_RISK audit log
     "seen_sig_ids": set(),    # Neo signal IDs already processed
     "inst_cache_day": None,
     "inst_cache": {},         # (sym, leg) -> [(expiry_iso, strike, lot_size, instrument_key, tsym), ...]
@@ -160,11 +160,7 @@ def resample_bars(candles_1m: list, tf_min: int) -> list[dict[str, Any]]:
 
 
 def compute_ema_series(bars: list[dict[str, Any]], period: int, live_mid: float | None = None) -> tuple[list[float], list[bool]]:
-    """Session-seeded EMA on option bars with Neon's zero-volume carry-forward guard.
-
-    If a bar has vol == 0, carry forward using previous close (or live_mid for the latest bar),
-    and flag is_stale=True so the trailing engine never liquidates on a phantom print.
-    """
+    """Session-seeded EMA on option bars with zero-volume carry-forward guard."""
     if not bars:
         return [], []
     k = 2.0 / (period + 1.0)
@@ -230,10 +226,7 @@ def select_nearest_atm_contract(
     day_iso: str,
     min_dte: int = MIN_DTE,
 ) -> dict[str, Any] | None:
-    """Select nearest-ATM contract using argmin(|strike - spot|) on nearest expiry with DTE >= min_dte.
-
-    Mandatory Neon fix: never relies on string `role == 'ATM'` tags.
-    """
+    """Select nearest-ATM contract using argmin(|strike - spot|) on nearest expiry with DTE >= min_dte."""
     if not contracts or spot <= 0:
         return None
     valid = []
@@ -263,10 +256,7 @@ def check_entry_liquidity_gates(
     min_ask_hard: float = MIN_ASK_HARD,
     min_prev_5m_lots: int = MIN_PREV_5M_LOTS,
 ) -> tuple[bool, str | None, list[str], float | None]:
-    """Validate Neon's 4 mandatory entry microstructure gates.
-
-    Returns (ok, skip_reason, warnings, spread_pct).
-    """
+    """Validate 4 mandatory entry microstructure gates (with tightened 2.0% spread guard)."""
     warnings: list[str] = []
     if bid is None or ask is None or not _finite(bid) or not _finite(ask) or bid <= 0 or ask <= 0 or ask < bid:
         return False, "SKIP_LIQ:INVALID_BOOK", warnings, None
@@ -284,18 +274,53 @@ def check_entry_liquidity_gates(
     return True, None, warnings, spread_pct
 
 
+def check_portfolio_risk_gates(
+    positions: list[dict[str, Any]],
+    max_concurrent: int = MAX_CONCURRENT_POS,
+    max_full_stops: int = DAILY_MAX_FULL_STOPS,
+    loss_cap_frac: float = DAILY_LOSS_CAP_FRAC,
+) -> tuple[bool, str | None]:
+    """Enforce MaxConcurrent = 3 and Daily Loss Circuit Breaker (-35% slot cap OR 2 full stops)."""
+    open_n = sum(1 for p in positions if (p.get("primary") or {}).get("status") == "OPEN")
+    if open_n >= max_concurrent:
+        return False, f"SKIP_RISK:MAX_OPEN_{max_concurrent}"
+
+    closed = [p for p in positions if (p.get("primary") or {}).get("status") == "CLOSED"]
+    if not closed:
+        return True, None
+
+    full_stops = 0
+    net_inr_sum = 0.0
+    caps: list[float] = []
+    for p in closed:
+        pr = p["primary"]
+        net_pct = float(pr.get("net_pct") or 0.0)
+        rsn = str(pr.get("exit_reason") or "")
+        if net_pct <= FULL_STOP_NET_PCT or rsn in ("DISASTER_SL_20", "FLASH_SL_25"):
+            full_stops += 1
+        net_inr_sum += float(pr.get("net_inr") or 0.0)
+        cap = float(p.get("cap_inr") or 0.0)
+        if cap > 0:
+            caps.append(cap)
+
+    if full_stops >= max_full_stops:
+        return False, f"SKIP_RISK:DAILY_CB_{full_stops}_STOPS"
+
+    if caps:
+        avg_slot_cap = sum(caps) / len(caps)
+        if avg_slot_cap > 0 and net_inr_sum <= loss_cap_frac * avg_slot_cap:
+            return False, "SKIP_RISK:DAILY_CB_LOSS_35PCT"
+
+    return True, None
+
+
 def evaluate_disaster_sl_tick(
     tracker: dict[str, Any],
     entry_fill: float,
     live_bid: float | None,
     hm_now: str,
 ) -> str | None:
-    """15s disaster SL evaluated strictly on LIVE BID (never LTP).
-
-    - Flash crash <= -25% exits immediately (1 poll).
-    - Standard SL <= -20% requires 2 consecutive 15s polls (30s).
-    - Mandatory EOD square-off at 15:15 IST.
-    """
+    """15s disaster SL evaluated strictly on LIVE BID (never LTP)."""
     if entry_fill <= 0:
         return None
     if hm_now >= EOD_SQUARE_OFF_IST:
@@ -330,13 +355,7 @@ def evaluate_ema_exit_on_bar(
     enable_spike_lock: bool = False,
     entry_fill: float = 0.0,
 ) -> str | None:
-    """Evaluate completed 5m option bar against hardened EMA(9) / EMA(13) state machine.
-
-    Includes:
-      - Zero-volume phantom-bar guard (skip EMA exit when stale while bid >= ema).
-      - SIEMENS overhead-EMA guard (skip bar 0; hold rising green bars 1-2 if not yet armed above EMA).
-      - Optional SpikeLock(+50% arm / -20% giveback) for Shadow C.
-    """
+    """Evaluate completed 5m option bar against hardened EMA(9) / EMA(13) + optional SpikeLock(50/20)."""
     bar_hm = str(bar["hm"])
     entry_bar_hm = str(tracker.get("entry_bar_hm") or "")
     if bar_hm < entry_bar_hm:
@@ -354,7 +373,6 @@ def evaluate_ema_exit_on_bar(
         return None
     tracker["last_eval_hm"] = bar_hm
 
-    # Shadow C: SpikeLock(+50% arm / -20% giveback) evaluated strictly from prior completed peak
     if enable_spike_lock and entry_fill > 0:
         prev_peak = float(tracker.get("peak_bid") or entry_fill)
         prev_peak_pct = (prev_peak / entry_fill - 1.0) * 100.0
@@ -370,20 +388,17 @@ def evaluate_ema_exit_on_bar(
         tracker["armed_above_ema"] = True
     armed = bool(tracker.get("armed_above_ema"))
 
-    # Bar 0 (entry bar): always skip EMA exit
     if bars_held == 0:
         tracker["bars_held"] = 1
         return None
 
     tracker["bars_held"] = bars_held + 1
 
-    # Zero-volume bar guard: never exit on stale print while bid >= ema
     if is_stale:
         if live_bid is not None and live_bid > 0 and live_bid < ema_val:
             return "EMA_STALE_BID_BRK"
         return None
 
-    # SIEMENS overhead-EMA guard: on bars 1-2, hold rising green candle reclaiming overhead EMA
     if not armed and bars_held in (1, 2) and o_close > o_open:
         return None
 
@@ -450,7 +465,7 @@ def _finalize_tracker(
         "charges_inr": charges,
         "gross_inr": gross_inr,
         "net_inr": net_inr,
-        "net_pct": net_pct,  # TRUE post-charge %!
+        "net_pct": net_pct,
     })
 
 
@@ -643,10 +658,10 @@ def _open_position_record(
         "in_trade_mfe_pct": 0.0,
         "eod_mae_pct": 0.0,
         "eod_mfe_pct": 0.0,
-        "primary": _mk_tracker("OPT_EMA9_SL20_5M", hm_now),
+        "primary": _mk_tracker("OPT_EMA9_SPIKELOCK_50_20", hm_now),
         "shadow_a": _mk_tracker("OPT_EMA13_SL20_5M", hm_now),
         "shadow_b": _mk_tracker("OPT_ST10_2_3M", hm_now),
-        "shadow_c": _mk_tracker("OPT_EMA9_SPIKELOCK_50_20", hm_now),
+        "shadow_c": _mk_tracker("OPT_EMA9_SL20_5M", hm_now),
     }
 
 
@@ -656,6 +671,7 @@ def _build_payload(day: str, cut_hm: str) -> dict[str, Any]:
     closed = [p for p in positions if p["primary"]["status"] == "CLOSED"]
     net_inr = round(sum(float(p["primary"].get("net_inr") or 0.0) for p in closed), 2)
     wins = sum(1 for p in closed if float(p["primary"].get("net_inr") or 0.0) > 0)
+    risk_ok, risk_rsn = check_portfolio_risk_gates(positions, max_concurrent=9999)
     return {
         "source": SOURCE,
         "cap": CAP,
@@ -672,6 +688,8 @@ def _build_payload(day: str, cut_hm: str) -> dict[str, Any]:
             "skipped": len(_state["skipped"]),
             "wins": wins,
             "net_inr": net_inr,
+            "circuit_breaker": not risk_ok,
+            "circuit_reason": risk_rsn,
         },
         "positions": positions,
         "skipped": _state["skipped"],
@@ -706,7 +724,7 @@ def _manage_position_on_bars(
     ask: float | None,
     cut_hm: str,
 ) -> bool:
-    """Evaluate Primary + Shadows A/B/C on completed 5m / 3m option bars. Returns True if any state changed."""
+    """Evaluate Primary (EMA9+SpikeLock 50/20) + Shadows A/B/C on completed 5m / 3m option bars."""
     changed = False
     entry_fill = float(pos["entry_fill"])
     lot = int(pos["lot_size"])
@@ -714,7 +732,6 @@ def _manage_position_on_bars(
     _update_mae_mfe(pos, bid)
 
     bars_5m = resample_bars(candles_1m, 5)
-    # Only completed 5m bars (close_hm <= cut_hm)
     done_5m = [b for b in bars_5m if b["close_hm"] <= cut_hm]
     bars_3m = resample_bars(candles_1m, 3)
     done_3m = [b for b in bars_3m if b["close_hm"] <= cut_hm]
@@ -725,9 +742,10 @@ def _manage_position_on_bars(
         last_b = done_5m[-1]
         exit_px_bid = bid if (bid and bid > 0) else float(last_b["c"])
 
-        # Primary: OPT_EMA9_SL20 [5m]
+        # Primary: OPT_EMA9_SPIKELOCK_50_20 [5m] (enable_spike_lock=True)
         if pos["primary"]["status"] == "OPEN":
-            rsn = evaluate_ema_exit_on_bar(pos["primary"], last_b, ema9[-1], st9[-1], bid, False, entry_fill)
+            p_slock = pos["primary"].get("name") != "OPT_EMA9_SL20_5M"
+            rsn = evaluate_ema_exit_on_bar(pos["primary"], last_b, ema9[-1], st9[-1], bid, p_slock, entry_fill)
             if rsn:
                 _finalize_tracker(pos["primary"], entry_fill, lot, exit_px_bid, ask, cut_hm, rsn)
                 changed = True
@@ -739,9 +757,10 @@ def _manage_position_on_bars(
                 _finalize_tracker(pos["shadow_a"], entry_fill, lot, exit_px_bid, ask, cut_hm, rsn)
                 changed = True
 
-        # Shadow C: OPT_EMA9_SL20 [5m] + SpikeLock(50/20)
+        # Shadow C: Pure OPT_EMA9_SL20 [5m] (or legacy SpikeLock if pre-v2 position)
         if pos["shadow_c"]["status"] == "OPEN":
-            rsn = evaluate_ema_exit_on_bar(pos["shadow_c"], last_b, ema9[-1], st9[-1], bid, True, entry_fill)
+            c_slock = pos["shadow_c"].get("name") == "OPT_EMA9_SPIKELOCK_50_20"
+            rsn = evaluate_ema_exit_on_bar(pos["shadow_c"], last_b, ema9[-1], st9[-1], bid, c_slock, entry_fill)
             if rsn:
                 _finalize_tracker(pos["shadow_c"], entry_fill, lot, exit_px_bid, ask, cut_hm, rsn)
                 changed = True
@@ -766,7 +785,7 @@ async def on_cut(
     ords_token: Callable | None,
     chain_rows: list | None = None,
 ) -> str:
-    """5-minute cut hook: enter new Neo D2 signals (w/ liquidity gates) & evaluate completed 5m/3m bars."""
+    """5-minute cut hook: manage existing positions first, then enter new Neo-Carbon V2 signals (w/ liquidity & risk gates)."""
     day = cut_ts.strftime("%Y-%m-%d")
     cut_hm = cut_ts.strftime("%H:%M")
     _ensure_day_state(day)
@@ -774,7 +793,21 @@ async def on_cut(
     if not token or client is None:
         return f"cut={cut_hm} skipped=no_token"
 
-    # 1. Process any newly arrived Neo D2 signals
+    # 1. Manage existing positions FIRST so slots freed on this cut & realized stops update before new entry checks
+    existing_keys = [p["instrument_key"] for p in _state["positions"]]
+    quotes_existing = await _fetch_option_quotes(client, token, existing_keys) if existing_keys else {}
+    for pos in _state["positions"]:
+        ikey = pos["instrument_key"]
+        q = quotes_existing.get(ikey) or {}
+        bid, ask = q.get("bid"), q.get("ask")
+        any_open = any(pos[t]["status"] == "OPEN" for t in ("primary", "shadow_a", "shadow_b", "shadow_c"))
+        if any_open:
+            c1m = await _fetch_option_1m_candles(client, token, ikey)
+            _manage_position_on_bars(pos, c1m, bid, ask, cut_hm)
+        else:
+            _update_mae_mfe(pos, bid)
+
+    # 2. Process any newly arrived Neo-Carbon V2 signals
     new_opened = 0
     new_skipped = 0
     unseen = [s for s in (neo_signals or []) if s.get("id") and s["id"] not in _state["seen_sig_ids"]]
@@ -784,6 +817,14 @@ async def on_cut(
             sid = sig["id"]
             _state["seen_sig_ids"].add(sid)
             sym = str(sig["sym"]).upper()
+
+            # Check MaxConcurrent = 3 & Daily Circuit Breaker before touching option quotes
+            risk_ok, risk_rsn = check_portfolio_risk_gates(_state["positions"])
+            if not risk_ok:
+                _state["skipped"].append({"id": sid, "hm": cut_hm, "sym": sym, "reason": risk_rsn})
+                new_skipped += 1
+                continue
+
             leg = "CE" if str(sig["side"]).upper() == "BULL" else "PE"
             spot = float(sig.get("entry") or 0.0)
             cands = inst_map.get((sym, leg)) or []
@@ -811,20 +852,6 @@ async def on_cut(
             pos = _open_position_record(day, cut_hm, sig, contract, float(q["bid"]), float(q["ask"]), float(sp_pct), warns)
             _state["positions"].append(pos)
             new_opened += 1
-
-    # 2. Manage all open positions (or track eod_mae on already-closed primary positions)
-    active_keys = [p["instrument_key"] for p in _state["positions"]]
-    quotes = await _fetch_option_quotes(client, token, active_keys) if active_keys else {}
-    for pos in _state["positions"]:
-        ikey = pos["instrument_key"]
-        q = quotes.get(ikey) or {}
-        bid, ask = q.get("bid"), q.get("ask")
-        any_open = any(pos[t]["status"] == "OPEN" for t in ("primary", "shadow_a", "shadow_b", "shadow_c"))
-        if any_open:
-            c1m = await _fetch_option_1m_candles(client, token, ikey)
-            _manage_position_on_bars(pos, c1m, bid, ask, cut_hm)
-        else:
-            _update_mae_mfe(pos, bid)
 
     _save_day_state(day)
     payload = _build_payload(day, cut_hm)

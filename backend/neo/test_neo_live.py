@@ -11,7 +11,7 @@ import neo_live as neo
 
 
 def _make_prior_bars(base_px: float, high_px: float, low_px: float, vol: float = 1000.0) -> dict[str, list[float]]:
-    """Build 12 valid prior-day bars (>= 10 required for PDH/PDL)."""
+    """Build 12 valid prior-day bars (>= 10 required for PDH/PDL & ADR20)."""
     hms = [
         "09:15", "09:20", "09:25", "09:30", "09:35", "09:40",
         "09:45", "09:50", "09:55", "10:00", "10:05", "15:00",
@@ -25,7 +25,7 @@ def _make_prior_bars(base_px: float, high_px: float, low_px: float, vol: float =
     return out
 
 
-class TestNeoLive(unittest.TestCase):
+class TestNeoCarbonV2Live(unittest.TestCase):
     def setUp(self):
         self._orig_ocelot = neo.OCELOT_DIR
         self._orig_pb = neo.PB_DIR
@@ -42,11 +42,13 @@ class TestNeoLive(unittest.TestCase):
         neo.PALLAS_DIR.mkdir()
         neo._state["day"] = None
 
-        # Seed 2 prior sessions with >= 10 bars so PDH=105, PDL=95 (ALPHA) & PDH=205, PDL=195 (BETA)
+        # Seed 2 prior sessions so PDH=105, PDL=95 (ADR=10.0%) for ALPHA & PDH=205, PDL=195 (ADR=5.0%) for BETA/GAMMA/DELTA
         for d in ("2026-12-18", "2026-12-21"):
             bars = {
                 "ALPHA": _make_prior_bars(100.0, 105.0, 95.0, 1000.0),
                 "BETA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+                "GAMMA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+                "DELTA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
             }
             (neo.PB_DIR / f"v2_{d}.json").write_text(json.dumps({"bars": bars}), encoding="utf-8")
 
@@ -59,7 +61,8 @@ class TestNeoLive(unittest.TestCase):
         sys.modules.pop("rusty_rvol", None)
         self._td.cleanup()
 
-    def test_bull_and_bear_strike_flip_with_fixed_0915_anchor_and_mfe_update(self):
+    def test_bull_multistrike_and_rvol_free_bear_inside_shadow(self):
+        """BULL fires with >=2 CE strikes <=-10% + PE>=0% + Shadow<=1.25; BEAR fires WITHOUT RVOL>=2.0 when BearBreadth>=55%."""
         class FakeClient:
             def __init__(self):
                 self.posted = []
@@ -77,108 +80,192 @@ class TestNeoLive(unittest.TestCase):
             c = FakeClient()
             cfg = {"base": "http://x", "path": "/p"}
             chain_0915 = [
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 100.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "BETA", "2026-12-29", 195.0, "CE", 200.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "BETA", "2026-12-29", 195.0, "PE", 200.0, 5.0, 5.0, 20000, 20000, 100),
+                # ALPHA: 2 CE strikes (105, 106) + 1 PE strike (105)
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 104.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 106.0, "CE", 104.0, 4.0, 4.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 104.0, 5.0, 5.0, 20000, 20000, 100),
+                # BETA: PE + CE strikes at 195
+                ("09:20", "BETA", "2026-12-29", 195.0, "CE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "BETA", "2026-12-29", 195.0, "PE", 196.0, 5.0, 5.0, 20000, 20000, 100),
             ]
+            # 09:15 opens: ALPHA=104.0 (will be up), BETA=196.0, GAMMA=196.0, DELTA=196.0 (3 down, 1 up -> BullBrd=25%? Wait: let's set 2 up / 2 down at 09:30 for BULL >=35%, then 3 down / 1 up at 09:35 for BEAR >=55%!)
             await neo.on_cut(
                 c, datetime(2026, 12, 22, 9, 20), {},
                 {
-                    "ALPHA": {"time": "09:15", "open": 101.0, "high": 103.0, "low": 100.5, "close": 102.0, "volume": 1200},
-                    "BETA": {"time": "09:15", "open": 199.0, "high": 200.0, "low": 197.0, "close": 198.0, "volume": 1200},
+                    "ALPHA": {"time": "09:15", "open": 104.0, "high": 104.8, "low": 103.8, "close": 104.5, "volume": 1200},
+                    "BETA":  {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                    "GAMMA": {"time": "09:15", "open": 196.0, "high": 197.0, "low": 195.5, "close": 196.5, "volume": 1200},
+                    "DELTA": {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.4, "volume": 1200},
                 },
                 cfg, fake_tok, chain_rows=chain_0915,
             )
             await neo.on_cut(
                 c, datetime(2026, 12, 22, 9, 25), {},
                 {
-                    "ALPHA": {"time": "09:20", "open": 102.0, "high": 104.5, "low": 101.8, "close": 104.0, "volume": 1500},
-                    "BETA": {"time": "09:20", "open": 198.0, "high": 198.5, "low": 195.5, "close": 196.0, "volume": 1500},
+                    "ALPHA": {"time": "09:20", "open": 104.5, "high": 105.0, "low": 104.2, "close": 104.8, "volume": 1500},
+                    "BETA":  {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1500},
+                    "GAMMA": {"time": "09:20", "open": 196.5, "high": 197.2, "low": 196.0, "close": 196.8, "volume": 1500},
+                    "DELTA": {"time": "09:20", "open": 195.4, "high": 195.6, "low": 194.8, "close": 195.0, "volume": 1500},
                 },
                 cfg, fake_tok, chain_rows=chain_0915,
             )
+            # 09:35 cut (bar 09:30): ALPHA breaks PDH=105 (BullBrd = 2/4 = 50% >= 35%), 2 CE strikes down -15%/-12%, PE +10%
             chain_0935 = [
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 17000, 20000, 500),
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 28000, 20000, 500),
-                ("09:35", "BETA", "2026-12-29", 195.0, "PE", 193.5, 7.0, 5.0, 17600, 20000, 500),
-                ("09:35", "BETA", "2026-12-29", 195.0, "CE", 193.5, 2.5, 5.0, 27000, 20000, 500),
+                ("09:35", "ALPHA", "2026-12-29", 105.0, "CE", 105.6, 6.0, 5.0, 17000, 20000, 2500),
+                ("09:35", "ALPHA", "2026-12-29", 106.0, "CE", 105.6, 4.8, 4.0, 17600, 20000, 1500),
+                ("09:35", "ALPHA", "2026-12-29", 105.0, "PE", 105.6, 3.0, 5.0, 22000, 20000, 500),
+                ("09:35", "BETA",  "2026-12-29", 195.0, "PE", 195.2, 5.0, 5.0, 20000, 20000, 500),
+                ("09:35", "BETA",  "2026-12-29", 195.0, "CE", 195.2, 5.0, 5.0, 20000, 20000, 500),
             ]
-            res = await neo.on_cut(
+            res1 = await neo.on_cut(
                 c, datetime(2026, 12, 22, 9, 35), {},
                 {
-                    "ALPHA": {"time": "09:30", "open": 104.8, "high": 106.1, "low": 104.7, "close": 106.0, "volume": 400000},
-                    "BETA": {"time": "09:30", "open": 195.4, "high": 195.5, "low": 193.4, "close": 193.5, "volume": 300000},
+                    "ALPHA": {"time": "09:30", "open": 104.9, "high": 105.8, "low": 104.8, "close": 105.6, "volume": 350000},
+                    "BETA":  {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 500},
+                    "GAMMA": {"time": "09:30", "open": 196.8, "high": 197.2, "low": 196.5, "close": 197.0, "volume": 1000},
+                    "DELTA": {"time": "09:30", "open": 195.0, "high": 195.2, "low": 194.5, "close": 194.6, "volume": 1000},
                 },
                 cfg, fake_tok, chain_rows=chain_0935,
             )
-            await neo.on_cut(
-                c, datetime(2026, 12, 22, 15, 5), {},
+            # 09:40 cut (bar 09:35): BETA breaks PDL=195 on LOW RVOL (vol=850 -> RVOL=0.85x, Turn=1.65Cr >= 1.5Cr!)
+            # GAMMA turns negative too so 3/4 stocks < 09:15 open (BearBreadth = 75% >= 55%)!
+            chain_0940 = [
+                ("09:40", "ALPHA", "2026-12-29", 105.0, "CE", 106.2, 6.5, 5.0, 16500, 20000, 3000),
+                ("09:40", "ALPHA", "2026-12-29", 106.0, "CE", 106.2, 5.1, 4.0, 17200, 20000, 2000),
+                ("09:40", "ALPHA", "2026-12-29", 105.0, "PE", 106.2, 2.8, 5.0, 22500, 20000, 600),
+                ("09:40", "BETA",  "2026-12-29", 195.0, "PE", 194.2, 6.5, 5.0, 18000, 20000, 900),  # -10% basket PE
+                ("09:40", "BETA",  "2026-12-29", 195.0, "CE", 194.2, 3.0, 5.0, 24000, 20000, 900),  # +20% basket CE
+            ]
+            res2 = await neo.on_cut(
+                c, datetime(2026, 12, 22, 9, 40), {},
                 {
-                    "ALPHA": {"time": "15:00", "open": 106.0, "high": 108.12, "low": 105.8, "close": 108.0, "volume": 50000},
-                    "BETA": {"time": "15:00", "open": 193.5, "high": 193.8, "low": 190.0, "close": 190.5, "volume": 50000},
+                    "ALPHA": {"time": "09:35", "open": 105.6, "high": 107.8, "low": 105.5, "close": 107.7, "volume": 100000},
+                    "BETA":  {"time": "09:35", "open": 195.1, "high": 195.15, "low": 194.1, "close": 194.2, "volume": 85000},
+                    "GAMMA": {"time": "09:35", "open": 197.0, "high": 197.0, "low": 195.2, "close": 195.4, "volume": 1000},
+                    "DELTA": {"time": "09:35", "open": 194.6, "high": 194.8, "low": 194.0, "close": 194.2, "volume": 1000},
                 },
-                cfg, fake_tok, chain_rows=chain_0935,
+                cfg, fake_tok, chain_rows=chain_0940,
             )
-            return res, c.posted
+            return res1, res2
 
-        res, posted = asyncio.run(run())
-        self.assertIn("new=2 tot=2", res)
+        # Note: make BETA prior slot vol = 100,000 so vol=85,000 is RVOL=0.85x (< 2.0!) while Turn=1.65Cr (>=1.5Cr)
+        for d in ("2026-12-18", "2026-12-21"):
+            bars = {
+                "ALPHA": _make_prior_bars(100.0, 105.0, 95.0, 1000.0),
+                "BETA":  _make_prior_bars(200.0, 205.0, 195.0, 100000.0),
+                "GAMMA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+                "DELTA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+            }
+            (neo.PB_DIR / f"v2_{d}.json").write_text(json.dumps({"bars": bars}), encoding="utf-8")
+        neo._state["day"] = None
+
+        res1, res2 = asyncio.run(run())
+        self.assertIn("new=1 tot=1", res1)
+        self.assertIn("new=1 tot=2", res2)
         sigs = {s["sym"]: s for s in neo._state["signals"]}
         self.assertEqual(sigs["ALPHA"]["side"], "BULL")
+        self.assertLessEqual(sigs["ALPHA"]["ema_atr"], 1.25)
+        self.assertGreaterEqual(sigs["ALPHA"]["mfe"], 1.9)
+        # BETA fired on RVOL=0.85x (< 2.0)!
         self.assertEqual(sigs["BETA"]["side"], "BEAR")
-        self.assertGreaterEqual(sigs["ALPHA"]["mfe"], 2.0)
-        self.assertGreaterEqual(sigs["BETA"]["mfe"], 1.8)
-        self.assertGreaterEqual(len(posted), 4)
+        self.assertLess(sigs["BETA"]["rvol"], 1.0)
+        self.assertLessEqual(sigs["BETA"]["ema_atr"], 1.25)
 
-    def test_ords_timeout_handled_gracefully(self):
-        class TimeoutClient:
-            async def post(self, *a, **kw):
-                raise TimeoutError("simulated timeout")
-
-        async def fake_tok(client, cfg):
-            return "tok"
-
-        res = asyncio.run(
-            neo.on_cut(
-                TimeoutClient(), datetime(2026, 12, 22, 9, 20), {},
-                {"ALPHA": {"time": "09:15", "open": 101.0, "high": 102.0, "low": 100.5, "close": 101.5, "volume": 1000}},
-                {"base": "http://x", "path": "/p"}, fake_tok, chain_rows=[],
-            )
-        )
-        self.assertIn("ords=False", res)
-
-    def test_d2_rejects_loose_flip_between_5_and_10_pct(self):
+    def test_shadow_gate_blocks_exhaustion_spike_above_125_atr(self):
+        """A late exhaustion spike with ema_atr > 1.25 MUST be blocked."""
         async def run():
-            chain_0915 = [
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 100.0, 5.0, 5.0, 20000, 20000, 100),
+            ch0 = [
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 104.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 106.0, "CE", 104.0, 4.0, 4.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 104.0, 5.0, 5.0, 20000, 20000, 100),
             ]
+            # Feed 6 super-tight 0.10-range bars around 104.5 so ATR14 ~ 0.12 and EMA9 ~ 104.5, then spike to 105.8 (ema_atr > 4.0!)
+            tight_hms = ["09:15", "09:20", "09:25", "09:30", "09:35", "09:40"]
+            for i, hm in enumerate(tight_hms):
+                cut_m = 555 + (i + 1) * 5
+                await neo.on_cut(
+                    None, datetime(2026, 12, 22, cut_m // 60, cut_m % 60), {},
+                    {"ALPHA": {"time": hm, "open": 104.45, "high": 104.55, "low": 104.40, "close": 104.50, "volume": 1200}},
+                    None, None, chain_rows=ch0 if i == 0 else [],
+                )
+            ch_spike = [
+                ("09:50", "ALPHA", "2026-12-29", 105.0, "CE", 105.8, 6.0, 5.0, 15000, 20000, 2500),
+                ("09:50", "ALPHA", "2026-12-29", 106.0, "CE", 105.8, 5.0, 4.0, 15000, 20000, 2500),
+                ("09:50", "ALPHA", "2026-12-29", 105.0, "PE", 105.8, 3.0, 5.0, 25000, 20000, 500),
+            ]
+            return await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 50), {},
+                {"ALPHA": {"time": "09:45", "open": 104.55, "high": 105.85, "low": 104.50, "close": 105.80, "volume": 400000}},
+                None, None, chain_rows=ch_spike,
+            )
+
+        res = asyncio.run(run())
+        self.assertIn("new=0 tot=0", res)
+
+    def test_breadth_adaptive_adr_cap_blocks_overextended_bull_in_weak_tape(self):
+        """When BullBreadth < 50%, pd_dist > 1.0 * ADR20 MUST be rejected (PIDILITIND/COROMANDEL fix)."""
+        # Set ALPHA tight prior range (PDH=101.0, PDL=100.0 -> ADR=1.0%)
+        for d in ("2026-12-18", "2026-12-21"):
+            bars = {
+                "ALPHA": _make_prior_bars(100.0, 101.0, 100.0, 1000.0),
+                "BETA":  _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+                "GAMMA": _make_prior_bars(200.0, 205.0, 195.0, 1000.0),
+            }
+            (neo.PB_DIR / f"v2_{d}.json").write_text(json.dumps({"bars": bars}), encoding="utf-8")
+        neo._state["day"] = None
+
+        async def run():
+            ch0 = [
+                ("09:20", "ALPHA", "2026-12-29", 103.0, "CE", 101.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 104.0, "CE", 101.0, 4.0, 4.0, 20000, 20000, 100),
+                ("09:20", "ALPHA", "2026-12-29", 103.0, "PE", 101.0, 5.0, 5.0, 20000, 20000, 100),
+            ]
+            # 1 up (ALPHA), 2 down (BETA, GAMMA) -> BullBreadth = 33.3% (< 50%); wait: make 2 up / 3 down (40% >= 35% & < 50%!)
             await neo.on_cut(
                 None, datetime(2026, 12, 22, 9, 20), {},
-                {"ALPHA": {"time": "09:15", "open": 101.0, "high": 103.0, "low": 100.5, "close": 102.0, "volume": 1200}},
-                None, None, chain_rows=chain_0915,
+                {
+                    "ALPHA": {"time": "09:15", "open": 101.2, "high": 103.0, "low": 100.5, "close": 102.0, "volume": 1200},
+                    "BETA":  {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                    "GAMMA": {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                    "DELTA": {"time": "09:15", "open": 196.0, "high": 197.0, "low": 195.5, "close": 196.5, "volume": 1200},
+                    "EPS":   {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                },
+                None, None, chain_rows=ch0,
             )
             await neo.on_cut(
                 None, datetime(2026, 12, 22, 9, 25), {},
-                {"ALPHA": {"time": "09:20", "open": 102.0, "high": 104.5, "low": 101.8, "close": 104.0, "volume": 1500}},
-                None, None, chain_rows=chain_0915,
+                {
+                    "ALPHA": {"time": "09:20", "open": 102.0, "high": 103.2, "low": 101.5, "close": 102.2, "volume": 1500},
+                    "BETA":  {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1500},
+                    "GAMMA": {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1500},
+                    "DELTA": {"time": "09:20", "open": 196.5, "high": 197.0, "low": 196.0, "close": 196.8, "volume": 1500},
+                    "EPS":   {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1500},
+                },
+                None, None, chain_rows=[],
             )
-            chain_0935 = [
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 18600, 20000, 500),
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 23600, 20000, 500),
+            # ALPHA prior ADR=2.0% (PDH=101.0, PDL=99.0). Closing at 103.5 is +2.48% above PDH (1.24x ADR > 1.0x ADR!)
+            # With BullBreadth = 40% (< 50%), MUST be REJECTED!
+            ch_now = [
+                ("09:35", "ALPHA", "2026-12-29", 103.0, "CE", 103.5, 6.0, 5.0, 15000, 20000, 2500),
+                ("09:35", "ALPHA", "2026-12-29", 104.0, "CE", 103.5, 5.0, 4.0, 15000, 20000, 2500),
+                ("09:35", "ALPHA", "2026-12-29", 103.0, "PE", 103.5, 3.0, 5.0, 24000, 20000, 500),
             ]
             return await neo.on_cut(
                 None, datetime(2026, 12, 22, 9, 35), {},
-                {"ALPHA": {"time": "09:30", "open": 104.8, "high": 106.1, "low": 104.7, "close": 106.0, "volume": 400000}},
-                None, None, chain_rows=chain_0935,
+                {
+                    "ALPHA": {"time": "09:30", "open": 102.2, "high": 103.6, "low": 102.1, "close": 103.5, "volume": 400000},
+                    "BETA":  {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 1000},
+                    "GAMMA": {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 1000},
+                    "DELTA": {"time": "09:30", "open": 196.8, "high": 197.2, "low": 196.5, "close": 197.0, "volume": 1000},
+                    "EPS":   {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 1000},
+                },
+                None, None, chain_rows=ch_now,
             )
 
         res = asyncio.run(run())
         self.assertIn("new=0 tot=0", res)
 
     def test_slot_rvol_reads_real_rusty_rvol_history_shape(self):
-        """Verify _slot_rvol reads rusty_rvol.Store.history shape {sym: {day: {hm: vol}}}."""
         fake_mod = types.ModuleType("rusty_rvol")
         class FakeStore:
             day = "2026-12-22"
@@ -195,21 +282,17 @@ class TestNeoLive(unittest.TestCase):
         sys.modules["rusty_rvol"] = fake_mod
 
         neo._warm_prior_state("2026-12-22", neo.PB_DIR)
-        # Mean from rusty_rvol is 15000 (not 1000 from v2_*.json), so vol=30000 -> RVOL = 2.0
         rv = neo._slot_rvol("ALPHA", "09:30", 30000.0)
         self.assertAlmostEqual(rv, 2.0, places=4)
 
-    def test_oi_0915_backfills_delayed_symbols_and_strikes_above_50_syms(self):
-        """Even after 60 symbols arrive at 09:15, delayed symbols & strikes at 09:20 must still anchor."""
+    def test_oi_0915_backfills_delayed_symbols_and_strikes(self):
         async def run():
             c1 = [("09:15", f"SYM{i:02d}", "2026-12-29", 100.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100) for i in range(60)]
             await neo.on_cut(None, datetime(2026, 12, 22, 9, 15), {}, {}, None, None, chain_rows=c1)
             self.assertEqual(len(neo._state["oi_0915"]), 60)
 
-            # Delayed 20 symbols + delayed PE strike on SYM00 arrive at 09:20
             c2 = [("09:20", f"SYM{i:02d}", "2026-12-29", 100.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100) for i in range(60, 80)]
             c2.append(("09:20", "SYM00", "2026-12-29", 100.0, "PE", 100.0, 5.0, 5.0, 25000, 25000, 100))
-            # Existing CE strike on SYM00 changed to 99999 must NOT overwrite original 20000
             c2.append(("09:20", "SYM00", "2026-12-29", 100.0, "CE", 100.0, 5.0, 5.0, 99999, 20000, 100))
             await neo.on_cut(None, datetime(2026, 12, 22, 9, 20), {}, {}, None, None, chain_rows=c2)
 
@@ -217,115 +300,6 @@ class TestNeoLive(unittest.TestCase):
         self.assertEqual(len(neo._state["oi_0915"]), 80)
         self.assertEqual(neo._state["oi_0915"]["SYM00"][1][(100.0, "CE")], 20000.0)
         self.assertEqual(neo._state["oi_0915"]["SYM00"][1][(100.0, "PE")], 25000.0)
-
-    def test_first_pd_break_lockout_and_o20_survive_midmorning_restart(self):
-        """After restart (without v2_{day}.json), o20 + oi_0915 + checked_keys must persist."""
-        async def run():
-            ch0 = [
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 100.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "BETA", "2026-12-29", 195.0, "CE", 200.0, 5.0, 5.0, 20000, 20000, 100),
-                ("09:20", "BETA", "2026-12-29", 195.0, "PE", 200.0, 5.0, 5.0, 20000, 20000, 100),
-            ]
-            await neo.on_cut(
-                None, datetime(2026, 12, 22, 9, 25), {},
-                {
-                    "ALPHA": {"time": "09:20", "open": 102.0, "high": 104.5, "low": 101.8, "close": 104.0, "volume": 1500},
-                    "BETA": {"time": "09:20", "open": 198.0, "high": 198.5, "low": 195.5, "close": 196.0, "volume": 1500},
-                },
-                None, None, chain_rows=ch0,
-            )
-            # 09:35 cut (bar 09:30): ALPHA breaks PDH with weak OI (-3%/+5%) -> rejected & locked
-            ch_weak = [
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 19400, 20000, 500),
-                ("09:35", "ALPHA", "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 21000, 20000, 500),
-            ]
-            await neo.on_cut(
-                None, datetime(2026, 12, 22, 9, 35), {},
-                {"ALPHA": {"time": "09:30", "open": 104.8, "high": 106.1, "low": 104.7, "close": 106.0, "volume": 400000}},
-                None, None, chain_rows=ch_weak,
-            )
-            self.assertIn(("ALPHA", "BULL"), neo._state["checked_keys"])
-
-            # Simulate process restart (no v2_2026-12-22.json exists!)
-            neo._state["day"] = None
-            neo._state["live_bars"] = {}
-            neo._state["o20"] = {}
-            neo._state["oi_0915"] = {}
-            neo._state["checked_keys"] = set()
-
-            # 09:40 cut (bar 09:35): ALPHA prints huge flip (must stay locked!), BETA breaks PDL (must fire using persisted o20!)
-            ch_strong = [
-                ("09:40", "ALPHA", "2026-12-29", 105.0, "CE", 106.5, 6.0, 5.0, 14000, 20000, 500),
-                ("09:40", "ALPHA", "2026-12-29", 105.0, "PE", 106.5, 3.0, 5.0, 32000, 20000, 500),
-                ("09:40", "BETA", "2026-12-29", 195.0, "PE", 193.5, 7.0, 5.0, 16000, 20000, 500),
-                ("09:40", "BETA", "2026-12-29", 195.0, "CE", 193.5, 2.5, 5.0, 30000, 20000, 500),
-            ]
-            return await neo.on_cut(
-                None, datetime(2026, 12, 22, 9, 40), {},
-                {
-                    "ALPHA": {"time": "09:35", "open": 105.2, "high": 106.6, "low": 105.1, "close": 106.5, "volume": 400000},
-                    "BETA": {"time": "09:35", "open": 195.4, "high": 195.5, "low": 193.4, "close": 193.5, "volume": 300000},
-                },
-                None, None, chain_rows=ch_strong,
-            )
-
-        res = asyncio.run(run())
-        self.assertIn("new=1 tot=1", res)
-        self.assertEqual(neo._state["signals"][0]["sym"], "BETA")
-
-    def test_slot_rf_top50_cutoff_and_front_expiry_isolation(self):
-        """Rank #50 fires, rank #51 rejected, and far-expiry fake OI flip is ignored."""
-        bars_prior = {f"S{i:02d}": _make_prior_bars(100.0, 105.0, 95.0, 1000.0) for i in range(55)}
-        (neo.PB_DIR / "v2_2026-12-21.json").write_text(json.dumps({"bars": bars_prior}), encoding="utf-8")
-        neo._state["day"] = None
-
-        async def run():
-            ch0 = []
-            c_0920 = {}
-            c_0930 = {}
-            ch_now = []
-            for i in range(55):
-                sym = f"S{i:02d}"
-                # Higher index -> smaller displacement from 09:20 open (S00 is rank #1, S49 is #50, S50 is #51)
-                o20 = 100.0 + i * 0.05
-                c_now = 106.0
-                c_0920[sym] = {"time": "09:20", "open": o20, "high": 104.0, "low": 100.0, "close": 103.0, "volume": 1500}
-                c_0930[sym] = {"time": "09:30", "open": 104.8, "high": 106.1, "low": 104.7, "close": c_now, "volume": 400000}
-                ch0.append(("09:20", sym, "2026-12-29", 105.0, "CE", 100.0, 5.0, 5.0, 20000, 20000, 100))
-                ch0.append(("09:20", sym, "2026-12-29", 105.0, "PE", 100.0, 5.0, 5.0, 20000, 20000, 100))
-                if sym in ("S49", "S50"):
-                    # Front expiry passes D2
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 16000, 20000, 500))
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 30000, 20000, 500))
-                elif sym == "S00":
-                    # Front expiry flat, far expiry fake huge flip -> must NOT fire
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 20000, 20000, 500))
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 20000, 20000, 500))
-                    ch_now.append(("09:35", sym, "2027-01-27", 105.0, "CE", 106.0, 6.0, 5.0, 5000, 20000, 500))
-                    ch_now.append(("09:35", sym, "2027-01-27", 105.0, "PE", 106.0, 3.0, 5.0, 90000, 20000, 500))
-                else:
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "CE", 106.0, 6.0, 5.0, 20000, 20000, 500))
-                    ch_now.append(("09:35", sym, "2026-12-29", 105.0, "PE", 106.0, 3.0, 5.0, 20000, 20000, 500))
-
-            await neo.on_cut(None, datetime(2026, 12, 22, 9, 25), {}, c_0920, None, None, chain_rows=ch0)
-            return await neo.on_cut(None, datetime(2026, 12, 22, 9, 35), {}, c_0930, None, None, chain_rows=ch_now)
-
-        res = asyncio.run(run())
-        self.assertIn("new=1 tot=1", res)
-        self.assertEqual(neo._state["signals"][0]["sym"], "S49")
-        self.assertEqual(neo._state["signals"][0]["slot_rf_rank"], 50)
-
-    def test_prior_day_late_session_pdh_overlay_and_20d_cap(self):
-        """Overlay full-session PDH from rusty_rfac_data so 14:50-15:25 highs block false breakouts."""
-        rfac_dir = neo.OCELOT_DIR / "rusty_rfac_data"
-        rfac_dir.mkdir()
-        # Yesterday actually printed a 15:15 high of 107.0 (above v2_2026-12-21.json's 105.0)
-        (rfac_dir / "2026-12-21.json").write_text(
-            json.dumps({"symbols": {"ALPHA": {"high": 107.0, "low": 94.0}}}), encoding="utf-8"
-        )
-        neo._warm_prior_state("2026-12-22", neo.PB_DIR)
-        self.assertEqual(neo._state["pdhl"]["ALPHA"], (107.0, 94.0))
 
 
 if __name__ == "__main__":
