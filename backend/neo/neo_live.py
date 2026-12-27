@@ -671,6 +671,17 @@ def evaluate_cut_bars(
                         ):
                             pd_dist_s = (pdl - c) / pdl * 100.0 if pdl > 0 else 0.0
                             def_n10_s = sum(1 for k in bear_b3_pe if (pe_n[k] - pe0[k]) / pe0[k] * 100.0 <= -10.0)
+                            pvol_sym_s = prev_vol_map.get(sym) or {}
+                            pe_5m_vol = 0.0
+                            pe_b3_oi0 = 0.0
+                            for (k, leg), (_, v_now) in smap_n.items():
+                                if leg == "PE" and 0.97 * c <= k <= 1.03 * c:
+                                    v_prev = float(pvol_sym_s.get((k, "PE"), 0.0))
+                                    pe_5m_vol += max(0.0, v_now - v_prev)
+                            for (k, leg), oi_v in smap0.items():
+                                if leg == "PE" and 0.97 * c <= k <= 1.03 * c and oi_v > 0:
+                                    pe_b3_oi0 += oi_v
+                            vol_oi_pct_s = (pe_5m_vol / pe_b3_oi0 * 100.0) if pe_b3_oi0 > 0 else 0.0
                             _state["signal_keys"].add(key_s)
                             sig = {
                                 "id": f"neo:{day}:{sym}:BEAR",
@@ -688,7 +699,7 @@ def evaluate_cut_bars(
                                 "ema_atr": round(ema_atr, 2),
                                 "breadth_pct": round(bear_brd, 1),
                                 "pd_adr": round(pd_dist_s / max(adr, 0.5), 2),
-                                "opt_vol_oi_pct": 0.0,
+                                "opt_vol_oi_pct": round(vol_oi_pct_s, 1),
                                 "def_n10": int(def_n10_s),
                                 "atk_sum_pct": round(ce_sum_pct, 1),
                                 "mfe": 0.0,

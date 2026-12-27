@@ -110,10 +110,10 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
   const avgMae = rows.length ? rows.reduce((a, r) => a + r.mae, 0) / rows.length : 0;
 
   function handleExportCsv() {
-    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret_Pct", "RVOL", "SlotRF", "EMA_ATR", "Breadth_Pct", "MFE", "MAE"];
+    const hdr = ["Date", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret_Pct", "RVOL", "SlotRF", "EMA_ATR", "Breadth_Pct", "ATS_Pct", "VOI_Pct", "MFE", "MAE"];
     const lines = [hdr.join(",")].concat(
       rows.map((r) =>
-        [r.date, r.hm, r.sym, r.side, r.sector, r.entry, r.last_px, r.ret_pct, r.rvol, r.slot_rf, r.ema_atr ?? "", r.breadth_pct ?? "", r.mfe, r.mae].join(","),
+        [r.date, r.hm, r.sym, r.side, r.sector, r.entry, r.last_px, r.ret_pct, r.rvol, r.slot_rf, r.ema_atr ?? "", r.breadth_pct ?? "", r.atk_sum_pct ?? "", r.opt_vol_oi_pct ?? "", r.mfe, r.mae].join(","),
       ),
     );
     const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
@@ -360,7 +360,7 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
             <thead>
               <tr style={{ background: "#0b1222", color: "#8ea0c0", textAlign: "left" }}>
-                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret %", "RVOL", "Slot-RF", "EMA ATR", "Breadth", "MFE", "MAE", "Actions"].map(
+                {["#", "Time", "Symbol", "Side", "Sector", "Entry", "Last", "Ret %", "RVOL", "Slot-RF", "EMA ATR", "Breadth", "ATS%", "VOI%", "MFE", "MAE", "Actions"].map(
                   (h) => (
                     <th
                       key={h}
@@ -382,7 +382,7 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
             <tbody>
               {rows.length === 0 ? (
                 <tr>
-                  <td colSpan={15} style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
+                  <td colSpan={17} style={{ padding: "48px 20px", textAlign: "center", color: "#64748b" }}>
                     No signals for {day}.
                   </td>
                 </tr>
@@ -432,6 +432,24 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
                     </td>
                     <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", color: "#cbd5e1" }}>
                       {r.breadth_pct != null ? `${r.breadth_pct.toFixed(1)}%` : "—"}
+                    </td>
+                    <td
+                      style={{
+                        padding: "8px 10px",
+                        fontFamily: "ui-monospace,monospace",
+                        color: r.atk_sum_pct != null && r.atk_sum_pct >= 10 ? "#34d399" : r.atk_sum_pct != null && r.atk_sum_pct < 0 ? "#fb7185" : "#cbd5e1",
+                      }}
+                    >
+                      {r.atk_sum_pct != null ? `${r.atk_sum_pct > 0 ? "+" : ""}${r.atk_sum_pct.toFixed(1)}%` : "—"}
+                    </td>
+                    <td
+                      style={{
+                        padding: "8px 10px",
+                        fontFamily: "ui-monospace,monospace",
+                        color: r.opt_vol_oi_pct != null && r.opt_vol_oi_pct >= 6 ? "#22d3ee" : "#cbd5e1",
+                      }}
+                    >
+                      {r.opt_vol_oi_pct != null ? `${r.opt_vol_oi_pct.toFixed(1)}%` : "—"}
                     </td>
                     <td style={{ padding: "8px 10px", fontFamily: "ui-monospace,monospace", fontWeight: 700, color: r.mfe >= 1 ? "#34d399" : "#cbd5e1" }}>
                       +{r.mfe.toFixed(2)}%

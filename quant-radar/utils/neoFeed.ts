@@ -19,6 +19,8 @@ export interface NeoSignalItem {
   turn_cr: number;
   ema_atr?: number | null;
   breadth_pct?: number | null;
+  atk_sum_pct?: number | null;
+  opt_vol_oi_pct?: number | null;
   mfe: number;
   mae: number;
 }
@@ -204,6 +206,8 @@ export async function getNeoPayload(day: string): Promise<{ payload: NeoDayPaylo
           turn_cr: Number(s.turn_cr || 0),
           ema_atr: s.ema_atr != null && Number.isFinite(Number(s.ema_atr)) ? Number(s.ema_atr) : null,
           breadth_pct: s.breadth_pct != null && Number.isFinite(Number(s.breadth_pct)) ? Number(s.breadth_pct) : null,
+          atk_sum_pct: s.atk_sum_pct != null && Number.isFinite(Number(s.atk_sum_pct)) ? Number(s.atk_sum_pct) : null,
+          opt_vol_oi_pct: s.opt_vol_oi_pct != null && Number.isFinite(Number(s.opt_vol_oi_pct)) ? Number(s.opt_vol_oi_pct) : null,
           mfe: Number(s.mfe || 0),
           mae: Number(s.mae || 0),
         }))
