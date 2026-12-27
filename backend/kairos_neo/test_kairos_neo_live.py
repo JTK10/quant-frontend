@@ -20,18 +20,27 @@ class TestKairosNeoLive(unittest.TestCase):
         kn._state["day"] = None
         self._td.cleanup()
 
-    def test_nearest_atm_and_dte_roll(self):
+    def test_nearest_atm_front_only_min_dte_2_no_roll(self):
         cands = [
-            {"expiry": "2026-12-26", "strike": 1550.0, "lot_size": 425, "instrument_key": "NEAR", "trading_symbol": "NEAR"},
-            {"expiry": "2027-01-26", "strike": 1540.0, "lot_size": 425, "instrument_key": "K1540", "trading_symbol": "T1540"},
-            {"expiry": "2027-01-26", "strike": 1550.0, "lot_size": 425, "instrument_key": "K1550", "trading_symbol": "T1550"},
-            {"expiry": "2027-01-26", "strike": 1560.0, "lot_size": 425, "instrument_key": "K1560", "trading_symbol": "T1560"},
+            {"expiry": "2026-12-29", "strike": 1540.0, "lot_size": 425, "instrument_key": "F1540", "trading_symbol": "F1540"},
+            {"expiry": "2026-12-29", "strike": 1550.0, "lot_size": 425, "instrument_key": "F1550", "trading_symbol": "F1550"},
+            {"expiry": "2026-12-29", "strike": 1560.0, "lot_size": 425, "instrument_key": "F1560", "trading_symbol": "F1560"},
+            {"expiry": "2027-01-26", "strike": 1550.0, "lot_size": 425, "instrument_key": "N1550", "trading_symbol": "N1550"},
         ]
-        picked = kn.select_nearest_atm_contract(cands, 1551.6, "2026-12-23", min_dte=5)
+        # DTE = 4 (Fri Dec 25 -> Tue Dec 29): trades front-month ATM (NOT next-month)
+        picked = kn.select_nearest_atm_contract(cands, 1551.6, "2026-12-25")
         self.assertIsNotNone(picked)
-        self.assertEqual(picked["instrument_key"], "K1550")
-        self.assertEqual(picked["expiry"], "2027-01-26")
-        self.assertEqual(picked["dte"], 34)
+        self.assertEqual(picked["instrument_key"], "F1550")
+        self.assertEqual(picked["expiry"], "2026-12-29")
+        self.assertEqual(picked["dte"], 4)
+
+        # DTE = 1 (Mon Dec 28 -> Tue Dec 29): skips completely (no next-month roll!)
+        skipped_e1 = kn.select_nearest_atm_contract(cands, 1551.6, "2026-12-28")
+        self.assertIsNone(skipped_e1)
+
+        # DTE = 0 (Expiry day Tue Dec 29): skips completely!
+        skipped_e0 = kn.select_nearest_atm_contract(cands, 1551.6, "2026-12-29")
+        self.assertIsNone(skipped_e0)
 
     def test_entry_liquidity_gates_tight_2pct_spread(self):
         # Invalid book

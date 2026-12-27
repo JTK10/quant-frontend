@@ -215,7 +215,7 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
             1-LOT PAPER POSITIONS ({data.positions.length}) · {data.date}
           </span>
           <span style={{ fontSize: 11, color: "#64748b" }}>
-            MIN DTE 5 · SPREAD ≤ 2.0% · MAX OPEN 3 · DAILY CB (−35% / 2 STOPS) · 15S BID SL −20%
+            FRONT DTE ≥ 2 (NO ROLL) · SPREAD ≤ 2.0% · MAX OPEN 3 · DAILY CB (−35% / 2 STOPS) · 15S BID SL −20%
           </span>
         </div>
 

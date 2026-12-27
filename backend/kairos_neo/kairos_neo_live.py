@@ -7,8 +7,9 @@ Upgraded to the 72-session verified Neo-Carbon V2 Dynamic + Kairos champion spec
   - Shadow C      : OPT_EMA9_SL20 [5m] (pure EMA9 without SpikeLock)
 
 Hardened Live Microstructure & Regime Safety Guardrails:
-  1. DTE >= 5 Auto-Roll (`MIN_DTE = 5`): Nearest-ATM strike picker argmin(|strike - spot|) on nearest
-     active expiry with DTE >= 5 calendar days (auto-rolls to next monthly expiry in expiry week).
+  1. Front-Month DTE >= 2 Only (`MIN_DTE = 2`, No Next-Month Roll): Nearest-ATM strike picker argmin(|strike - spot|)
+     on the front active monthly expiry when DTE >= 2 calendar days; skips E-1 & expiry day (DTE < 2, heavy delivery
+     margin & theta cliff) instead of rolling into low-gamma DTE 28–36 next-month contracts.
   2. Tight Spread & Liquidity Guard (`MAX_SPREAD_PCT = 2.0%`):
        - bid > 0 and ask > 0 and ask >= bid
        - (ask - bid) / mid <= 2.0% (MAX_SPREAD_PCT = 2.0)
@@ -46,7 +47,7 @@ TOKENS_PATH = OCELOT_DIR / "tokens.json"
 INSTRUMENT_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
 
 # --- Strategy & Regime Safety Constants ---
-MIN_DTE = 5
+MIN_DTE = 2                   # Front-month DTE >= 2 only (skip DTE 0-1 E-1/expiry; no DTE 26+ next-month roll)
 MAX_SPREAD_PCT = 2.0          # tightened to 2.0% round-trip spread guard
 MIN_ASK_HARD = 2.0            # INR hard floor
 WARN_CHEAP_ASK = 3.0          # INR warning flag
@@ -226,24 +227,27 @@ def select_nearest_atm_contract(
     day_iso: str,
     min_dte: int = MIN_DTE,
 ) -> dict[str, Any] | None:
-    """Select nearest-ATM contract using argmin(|strike - spot|) on nearest expiry with DTE >= min_dte."""
+    """Select nearest-ATM contract on front active expiry ONLY if front DTE >= min_dte (skip DTE < min_dte, no next-month roll)."""
     if not contracts or spot <= 0:
         return None
-    valid = []
+    active = []
     for c in contracts:
         exp = str(c.get("expiry") or "")[:10]
         dte = _dte_days(day_iso, exp)
         strike = float(c.get("strike") or 0.0)
-        if dte is None or dte < min_dte or strike <= 0:
+        if dte is None or dte < 0 or strike <= 0:
             continue
-        valid.append((exp, dte, abs(strike - spot), strike, c))
-    if not valid:
+        active.append((exp, dte, abs(strike - spot), strike, c))
+    if not active:
         return None
-    front_exp = min(v[0] for v in valid)
-    same_exp = [v for v in valid if v[0] == front_exp]
+    front_exp = min(v[0] for v in active)
+    same_exp = [v for v in active if v[0] == front_exp]
+    front_dte = same_exp[0][1]
+    if front_dte < min_dte:
+        return None
     same_exp.sort(key=lambda v: (v[2], v[3]))
     best = dict(same_exp[0][4])
-    best["dte"] = same_exp[0][1]
+    best["dte"] = front_dte
     return best
 
 
