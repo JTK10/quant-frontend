@@ -130,7 +130,7 @@ export default function NeoClient({ initial }: { initial: NeoDayPayload }) {
     setTimeout(() => setAddedSym((cur) => (cur === sym ? null : cur)), 1400);
   }
 
-  const recentDays = payload.days.slice(-10);
+  const recentDays = payload.days.slice(-14);
 
   return (
     <div style={{ maxWidth: 1520, margin: "0 auto", padding: "18px 20px 56px", color: "#e2e8f0" }}>

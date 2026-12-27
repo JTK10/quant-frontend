@@ -96,8 +96,10 @@ async function loadSeed(): Promise<NeoSeed | null> {
   return seedPending;
 }
 
+const NSE_HOLIDAYS = new Set(["2026-10-02", "2026-11-10", "2026-12-25"]);
+
 function buildDayList(seedDays: string[], todayIso: string): string[] {
-  const s = new Set<string>(seedDays);
+  const s = new Set<string>(seedDays.filter((d) => !NSE_HOLIDAYS.has(d)));
   if (todayIso >= "2026-12-14") {
     const start = new Date("2026-12-14T00:00:00Z");
     const end = new Date(`${todayIso}T00:00:00Z`);
@@ -105,7 +107,8 @@ function buildDayList(seedDays: string[], todayIso: string): string[] {
     let guard = 0;
     while (cur <= end && guard < 120) {
       const dow = cur.getDay();
-      if (dow !== 0 && dow !== 6) s.add(cur.toISOString().slice(0, 10));
+      const iso = cur.toISOString().slice(0, 10);
+      if (dow !== 0 && dow !== 6 && !NSE_HOLIDAYS.has(iso)) s.add(iso);
       cur.setUTCDate(cur.getUTCDate() + 1);
       guard += 1;
     }
@@ -152,7 +155,7 @@ export async function resolveDefaultNeoDay(): Promise<string> {
   const ist = currentIstParts();
   const seed = await loadSeed();
   const days = buildDayList(seed?.days || [], ist.date);
-  const isWkday = ist.weekday !== "Sat" && ist.weekday !== "Sun";
+  const isWkday = ist.weekday !== "Sat" && ist.weekday !== "Sun" && !NSE_HOLIDAYS.has(ist.date);
   const mins = ist.hh * 60 + ist.mm;
   if (isWkday && mins >= 9 * 60 + 15) return ist.date;
   return days[days.length - 1] || ist.date;
