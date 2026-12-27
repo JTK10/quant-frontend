@@ -1,7 +1,8 @@
 """Kairos-Neo V2 — 1-Lot Paper Options Engine Powered by Live Neo-Carbon V2 Dynamic Signals.
 
 Upgraded to the 72-session verified Neo-Carbon V2 Dynamic + Kairos champion spec:
-  - Primary Exit  : OPT_EMA9_SPIKELOCK_50_20 [5m] (EMA9 + SpikeLock +50% arm / -20% giveback + 15s BID SL)
+  - Primary Exit  : Asymmetric Adaptive Trail — BULL uses OPT_EMA13_SPIKELOCK_50_20 [5m], BEAR uses
+                    OPT_EMA9_SPIKELOCK_50_20 [5m] (+50% arm / -20% giveback + 15s BID SL)
   - Shadow A      : OPT_EMA13_SL20 [5m]
   - Shadow B      : OPT_ST10_2.0 [3m] (SuperTrend(10, 2.0) on 3m option candles)
   - Shadow C      : OPT_EMA9_SL20 [5m] (pure EMA9 without SpikeLock)
@@ -636,15 +637,17 @@ def _open_position_record(
             "last_opt_ret_pct": round((float(bid) / entry_fill - 1.0) * 100.0, 2),
         }
 
+    side_u = str(sig["side"]).upper()
+    primary_name = "OPT_EMA13_SPIKELOCK_50_20" if side_u == "BULL" else "OPT_EMA9_SPIKELOCK_50_20"
     return {
-        "id": f"kneo:{day}:{sig['sym']}:{sig['side']}",
+        "id": f"kneo:{day}:{sig['sym']}:{side_u}",
         "neo_id": sig.get("id"),
         "date": day,
         "sig_hm": sig.get("hm"),
         "entry_hm": hm_now,
         "sym": str(sig["sym"]).upper(),
-        "side": str(sig["side"]).upper(),
-        "leg": "CE" if str(sig["side"]).upper() == "BULL" else "PE",
+        "side": side_u,
+        "leg": "CE" if side_u == "BULL" else "PE",
         "trading_symbol": contract["trading_symbol"],
         "instrument_key": contract["instrument_key"],
         "expiry": contract["expiry"],
@@ -662,7 +665,7 @@ def _open_position_record(
         "in_trade_mfe_pct": 0.0,
         "eod_mae_pct": 0.0,
         "eod_mfe_pct": 0.0,
-        "primary": _mk_tracker("OPT_EMA9_SPIKELOCK_50_20", hm_now),
+        "primary": _mk_tracker(primary_name, hm_now),
         "shadow_a": _mk_tracker("OPT_EMA13_SL20_5M", hm_now),
         "shadow_b": _mk_tracker("OPT_ST10_2_3M", hm_now),
         "shadow_c": _mk_tracker("OPT_EMA9_SL20_5M", hm_now),
@@ -748,8 +751,11 @@ def _manage_position_on_bars(
 
         # Primary: OPT_EMA9_SPIKELOCK_50_20 [5m] (enable_spike_lock=True)
         if pos["primary"]["status"] == "OPEN":
-            p_slock = pos["primary"].get("name") != "OPT_EMA9_SL20_5M"
-            rsn = evaluate_ema_exit_on_bar(pos["primary"], last_b, ema9[-1], st9[-1], bid, p_slock, entry_fill)
+            p_name = str(pos["primary"].get("name") or "")
+            p_slock = p_name != "OPT_EMA9_SL20_5M"
+            use_ema13 = (p_name == "OPT_EMA13_SPIKELOCK_50_20")
+            p_ema, p_stale = (ema13[-1], st13[-1]) if use_ema13 else (ema9[-1], st9[-1])
+            rsn = evaluate_ema_exit_on_bar(pos["primary"], last_b, p_ema, p_stale, bid, p_slock, entry_fill)
             if rsn:
                 _finalize_tracker(pos["primary"], entry_fill, lot, exit_px_bid, ask, cut_hm, rsn)
                 changed = True
@@ -834,7 +840,7 @@ async def on_cut(
             cands = inst_map.get((sym, leg)) or []
             contract = select_nearest_atm_contract(cands, spot, day, min_dte=MIN_DTE)
             if not contract:
-                _state["skipped"].append({"id": sid, "hm": cut_hm, "sym": sym, "reason": "SKIP_NO_CONTRACT_DTE5"})
+                _state["skipped"].append({"id": sid, "hm": cut_hm, "sym": sym, "reason": f"SKIP_NO_CONTRACT_DTE{MIN_DTE}"})
                 new_skipped += 1
                 continue
             ikey = contract["instrument_key"]

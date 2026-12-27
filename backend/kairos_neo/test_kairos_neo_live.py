@@ -92,15 +92,24 @@ class TestKairosNeoLive(unittest.TestCase):
         self.assertFalse(ok3)
         self.assertEqual(rsn3, "SKIP_RISK:DAILY_CB_LOSS_35PCT")
 
-    def test_primary_is_spikelock_50_20_and_shadow_c_is_pure_ema9(self):
-        pos = kn._open_position_record(
+    def test_primary_is_asymmetric_bull_ema13_bear_ema9_spikelock(self):
+        pos_bear = kn._open_position_record(
             "2026-12-23", "10:00",
             {"id": "neo:1", "sym": "COFORGE", "side": "BEAR", "hm": "09:55", "entry": 2240.0},
             {"expiry": "2026-12-29", "dte": 6, "strike": 2240.0, "lot_size": 150, "instrument_key": "K", "trading_symbol": "COFORGE 2240 PE"},
             bid=27.0, ask=27.2, spread_pct=0.74, warnings=[],
         )
-        self.assertEqual(pos["primary"]["name"], "OPT_EMA9_SPIKELOCK_50_20")
-        self.assertEqual(pos["shadow_c"]["name"], "OPT_EMA9_SL20_5M")
+        self.assertEqual(pos_bear["primary"]["name"], "OPT_EMA9_SPIKELOCK_50_20")
+        self.assertEqual(pos_bear["shadow_c"]["name"], "OPT_EMA9_SL20_5M")
+
+        pos_bull = kn._open_position_record(
+            "2026-12-23", "10:00",
+            {"id": "neo:2", "sym": "HCLTECH", "side": "BULL", "hm": "09:55", "entry": 1280.0},
+            {"expiry": "2026-12-29", "dte": 6, "strike": 1280.0, "lot_size": 350, "instrument_key": "K2", "trading_symbol": "HCLTECH 1280 CE"},
+            bid=22.5, ask=22.7, spread_pct=0.88, warnings=[],
+        )
+        self.assertEqual(pos_bull["primary"]["name"], "OPT_EMA13_SPIKELOCK_50_20")
+        self.assertEqual(pos_bull["shadow_c"]["name"], "OPT_EMA9_SL20_5M")
 
     def test_clips_post_close_1530_to_1544_candles(self):
         raw = [

@@ -117,7 +117,7 @@ export default function KairosNeoView({ initial }: { initial: KairosNeoPayload }
   };
 
   const shadows = [
-    shadowStats("primary", "Primary · EMA9 + SpikeLock", "+50% arm / −20% peak giveback · −20% 2-poll BID SL"),
+    shadowStats("primary", "Primary · BULL EMA13 / BEAR EMA9 + SpikeLock", "+50% arm / −20% peak giveback · −20% 2-poll BID SL"),
     shadowStats("shadow_a", "Shadow A · EMA13 [5m]", "Wider trend trail on 5m option bar"),
     shadowStats("shadow_b", "Shadow B · ST(10, 2.0) [3m]", "3m SuperTrend flip on option chart"),
     shadowStats("shadow_c", "Shadow C · Pure EMA9 [5m]", "Standard 5m EMA9 trail without SpikeLock"),
