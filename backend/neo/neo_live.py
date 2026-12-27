@@ -10,10 +10,10 @@ Runs fail-open inside ocelot.py on every 5m cut using in-memory `candles` and `c
         `Slot-RF <= 25`, `run3 <= 2.0%`, Inside Shadow (`ema_atr <= 1.25`), Breadth-Adaptive ADR Cap (`pd_dist <= 1.0 * ADR20` when
         bullish breadth `< 50%`), Multi-Strike Call Unwind (`>= 2` CE strikes in ±3% `<= -10%` vs 09:15) + PE Hold (`±3% PE sum >= 0%`),
         and [Morning `<= 10:30` w/ Breadth `>= 35%` OR Post-11:00 `>= 11:05` w/ Call Vol/OI `>= 6%` & Breadth `>= 55%`].
-      * BEAR (09:25–11:30, RVOL-Free Fresh Inside-Shadow B7): First fresh PDL close break (`c < pdl`, `c < vwap`, `c < o`,
+      * BEAR (lock 09:25+, emit 09:40–11:30, RVOL-Free Fresh Inside-Shadow B7+): First fresh PDL close break (`c < pdl`, `c < vwap`, `c < o`,
         `0.25 <= BarRet <= 1.50%`, `Body >= 0.60`, `Turn >= 1.5Cr`, NO `RVOL >= 2.0` gate), `Slot-RF <= 25`, `run3 <= 2.0%`,
-        Inside Shadow (`ema_atr <= 1.25`), Bearish Breadth `>= 55%`, and Unified BEAR OI Flip (`±3% Basket PE <= -5% & CE >= +10%`
-        OR `±2% Single-Strike PE <= -15% & CE >= +15%`).
+        Inside Shadow (`ema_atr <= 1.25`), Bearish Breadth `55% <= brd <= 95%`, and Unified BEAR OI Flip (`±3%` challenged Basket
+        `PE <= -5% & CE >= +10%` OR `±2%` Single-Strike `PE <= -15% & CE >= +15%`). Early 09:25–09:35 panic dumps lock out without emitting.
   - Updates post-entry MFE/MAE on subsequent cuts and publishes to ORDS `neo_signals`.
   - Zero live DuckDB access.
 """
@@ -47,6 +47,7 @@ BULL_AFT_START = "11:05"
 BULL_END = "14:30"
 
 BEAR_START = "09:25"
+BEAR_EMIT_START = "09:40"
 BEAR_END = "11:30"
 
 BULL_MIN_RVOL = 2.0
@@ -73,6 +74,7 @@ BULL_MAX_PD_ADR_WEAK_TAPE = 1.00
 BULL_MIN_SWEEP_VOL_OI_PCT = 6.0
 
 BEAR_MIN_BREADTH = 55.0
+BEAR_MAX_BREADTH = 95.0
 BEAR_BASKET_PE_MAX = -5.0
 BEAR_BASKET_CE_MIN = 10.0
 BEAR_SS_PE_MAX = -15.0
@@ -662,7 +664,11 @@ def evaluate_cut_bars(
                         b2_ce = [(ce_n[k] - ce0[k]) / ce0[k] * 100.0 for k in bear_b3_ce if k <= 1.02 * c]
                         ss_ok = bool(b2_pe and b2_ce and min(b2_pe) <= BEAR_SS_PE_MAX and max(b2_ce) >= BEAR_SS_CE_MIN)
 
-                        if bear_brd >= BEAR_MIN_BREADTH and (basket_ok or ss_ok):
+                        if (
+                            bar_hm >= BEAR_EMIT_START
+                            and BEAR_MIN_BREADTH <= bear_brd <= BEAR_MAX_BREADTH
+                            and (basket_ok or ss_ok)
+                        ):
                             pd_dist_s = (pdl - c) / pdl * 100.0 if pdl > 0 else 0.0
                             def_n10_s = sum(1 for k in bear_b3_pe if (pe_n[k] - pe0[k]) / pe0[k] * 100.0 <= -10.0)
                             _state["signal_keys"].add(key_s)

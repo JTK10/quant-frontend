@@ -84,9 +84,10 @@ class TestNeoCarbonV2Live(unittest.TestCase):
                 ("09:20", "ALPHA", "2026-12-29", 105.0, "CE", 104.0, 5.0, 5.0, 20000, 20000, 100),
                 ("09:20", "ALPHA", "2026-12-29", 106.0, "CE", 104.0, 4.0, 4.0, 20000, 20000, 100),
                 ("09:20", "ALPHA", "2026-12-29", 105.0, "PE", 104.0, 5.0, 5.0, 20000, 20000, 100),
-                # BETA: PE + CE strikes at 195
+                # BETA: PE + CE strikes at 195, plus unchallenged OTM PE wall at 190
                 ("09:20", "BETA", "2026-12-29", 195.0, "CE", 196.0, 5.0, 5.0, 20000, 20000, 100),
                 ("09:20", "BETA", "2026-12-29", 195.0, "PE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "BETA", "2026-12-29", 190.0, "PE", 196.0, 2.0, 2.0, 50000, 50000, 100),
             ]
             # 09:15 opens: ALPHA=104.0 (will be up), BETA=196.0, GAMMA=196.0, DELTA=196.0 (3 down, 1 up -> BullBrd=25%? Wait: let's set 2 up / 2 down at 09:30 for BULL >=35%, then 3 down / 1 up at 09:35 for BEAR >=55%!)
             await neo.on_cut(
@@ -127,24 +128,26 @@ class TestNeoCarbonV2Live(unittest.TestCase):
                 },
                 cfg, fake_tok, chain_rows=chain_0935,
             )
-            # 09:40 cut (bar 09:35): BETA breaks PDL=195 on LOW RVOL (vol=850 -> RVOL=0.85x, Turn=1.65Cr >= 1.5Cr!)
-            # GAMMA turns negative too so 3/4 stocks < 09:15 open (BearBreadth = 75% >= 55%)!
-            chain_0940 = [
-                ("09:40", "ALPHA", "2026-12-29", 105.0, "CE", 106.2, 6.5, 5.0, 16500, 20000, 3000),
-                ("09:40", "ALPHA", "2026-12-29", 106.0, "CE", 106.2, 5.1, 4.0, 17200, 20000, 2000),
-                ("09:40", "ALPHA", "2026-12-29", 105.0, "PE", 106.2, 2.8, 5.0, 22500, 20000, 600),
-                ("09:40", "BETA",  "2026-12-29", 195.0, "PE", 194.2, 6.5, 5.0, 18000, 20000, 900),  # -10% basket PE
-                ("09:40", "BETA",  "2026-12-29", 195.0, "CE", 194.2, 3.0, 5.0, 24000, 20000, 900),  # +20% basket CE
+            # 09:45 cut (bar 09:40): BETA breaks PDL=195 on LOW RVOL (vol=85000 -> RVOL=0.85x, Turn=1.65Cr >= 1.5Cr!)
+            # GAMMA turns negative too so 3/4 stocks < 09:15 open (BearBreadth = 75%, inside 55..95%)!
+            chain_0945 = [
+                ("09:45", "ALPHA", "2026-12-29", 105.0, "CE", 106.2, 6.5, 5.0, 16500, 20000, 3000),
+                ("09:45", "ALPHA", "2026-12-29", 106.0, "CE", 106.2, 5.1, 4.0, 17200, 20000, 2000),
+                ("09:45", "ALPHA", "2026-12-29", 105.0, "PE", 106.2, 2.8, 5.0, 22500, 20000, 600),
+                ("09:45", "BETA",  "2026-12-29", 195.0, "PE", 194.2, 6.5, 5.0, 18000, 20000, 900),  # -10% basket PE
+                ("09:45", "BETA",  "2026-12-29", 195.0, "CE", 194.2, 3.0, 5.0, 24000, 20000, 900),  # +20% basket CE
+                # Unchallenged OTM strike 190 (-2.16% below 194.2) with +50% put writing must NOT dilute challenged 195 PE
+                ("09:45", "BETA",  "2026-12-29", 190.0, "PE", 194.2, 2.5, 2.0, 75000, 50000, 900),
             ]
             res2 = await neo.on_cut(
-                c, datetime(2026, 12, 22, 9, 40), {},
+                c, datetime(2026, 12, 22, 9, 45), {},
                 {
-                    "ALPHA": {"time": "09:35", "open": 105.6, "high": 107.8, "low": 105.5, "close": 107.7, "volume": 100000},
-                    "BETA":  {"time": "09:35", "open": 195.1, "high": 195.15, "low": 194.1, "close": 194.2, "volume": 85000},
-                    "GAMMA": {"time": "09:35", "open": 197.0, "high": 197.0, "low": 195.2, "close": 195.4, "volume": 1000},
-                    "DELTA": {"time": "09:35", "open": 194.6, "high": 194.8, "low": 194.0, "close": 194.2, "volume": 1000},
+                    "ALPHA": {"time": "09:40", "open": 105.6, "high": 107.8, "low": 105.5, "close": 107.7, "volume": 100000},
+                    "BETA":  {"time": "09:40", "open": 195.1, "high": 195.15, "low": 194.1, "close": 194.2, "volume": 85000},
+                    "GAMMA": {"time": "09:40", "open": 197.0, "high": 197.0, "low": 195.2, "close": 195.4, "volume": 1000},
+                    "DELTA": {"time": "09:40", "open": 194.6, "high": 194.8, "low": 194.0, "close": 194.2, "volume": 1000},
                 },
-                cfg, fake_tok, chain_rows=chain_0940,
+                cfg, fake_tok, chain_rows=chain_0945,
             )
             return res1, res2
 
@@ -300,6 +303,74 @@ class TestNeoCarbonV2Live(unittest.TestCase):
         self.assertEqual(len(neo._state["oi_0915"]), 80)
         self.assertEqual(neo._state["oi_0915"]["SYM00"][1][(100.0, "CE")], 20000.0)
         self.assertEqual(neo._state["oi_0915"]["SYM00"][1][(100.0, "PE")], 25000.0)
+
+    def test_bear_locks_early_0925_0935_and_blocks_washout_above_95pct(self):
+        """BEAR 09:25-09:35 panic dumps lock checked_keys without emitting; BearBreadth > 95% washouts are also blocked."""
+        async def run():
+            ch0 = [
+                ("09:20", "BETA",  "2026-12-29", 195.0, "PE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "BETA",  "2026-12-29", 195.0, "CE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "GAMMA", "2026-12-29", 195.0, "PE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+                ("09:20", "GAMMA", "2026-12-29", 195.0, "CE", 196.0, 5.0, 5.0, 20000, 20000, 100),
+            ]
+            await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 20), {},
+                {
+                    "ALPHA": {"time": "09:15", "open": 104.0, "high": 104.5, "low": 103.5, "close": 104.2, "volume": 1200},
+                    "BETA":  {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                    "GAMMA": {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                    "DELTA": {"time": "09:15", "open": 196.0, "high": 196.5, "low": 195.0, "close": 195.5, "volume": 1200},
+                },
+                None, None, chain_rows=ch0,
+            )
+            await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 25), {},
+                {
+                    "ALPHA": {"time": "09:20", "open": 104.2, "high": 104.5, "low": 104.0, "close": 104.3, "volume": 1200},
+                    "BETA":  {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1200},
+                    "GAMMA": {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1200},
+                    "DELTA": {"time": "09:20", "open": 195.5, "high": 195.8, "low": 195.0, "close": 195.2, "volume": 1200},
+                },
+                None, None, chain_rows=[],
+            )
+            # 09:35 cut (bar 09:30): BETA breaks PDL with BearBreadth=75% and strong OI flip -> MUST lock without emitting!
+            ch_30 = [
+                ("09:35", "BETA",  "2026-12-29", 195.0, "PE", 194.2, 6.5, 5.0, 17000, 20000, 900),
+                ("09:35", "BETA",  "2026-12-29", 195.0, "CE", 194.2, 3.0, 5.0, 25000, 20000, 900),
+            ]
+            r_early = await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 35), {},
+                {
+                    "ALPHA": {"time": "09:30", "open": 104.3, "high": 104.6, "low": 104.1, "close": 104.4, "volume": 1200},
+                    "BETA":  {"time": "09:30", "open": 195.1, "high": 195.15, "low": 194.1, "close": 194.2, "volume": 85000},
+                    "GAMMA": {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 1200},
+                    "DELTA": {"time": "09:30", "open": 195.2, "high": 195.4, "low": 195.0, "close": 195.1, "volume": 1200},
+                },
+                None, None, chain_rows=ch_30,
+            )
+            self.assertIn("new=0 tot=0", r_early)
+            self.assertIn(("BETA", "BEAR"), neo._state["checked_keys"])
+
+            # 09:45 cut (bar 09:40): ALL 4 stocks negative (BearBreadth=100% > 95% washout!); GAMMA breaks PDL -> MUST be blocked!
+            ch_40 = [
+                ("09:45", "BETA",  "2026-12-29", 195.0, "PE", 193.5, 7.0, 5.0, 16000, 20000, 1200),
+                ("09:45", "BETA",  "2026-12-29", 195.0, "CE", 193.5, 2.5, 5.0, 26000, 20000, 1200),
+                ("09:45", "GAMMA", "2026-12-29", 195.0, "PE", 194.2, 6.5, 5.0, 17000, 20000, 900),
+                ("09:45", "GAMMA", "2026-12-29", 195.0, "CE", 194.2, 3.0, 5.0, 25000, 20000, 900),
+            ]
+            r_washout = await neo.on_cut(
+                None, datetime(2026, 12, 22, 9, 45), {},
+                {
+                    "ALPHA": {"time": "09:40", "open": 104.0, "high": 104.1, "low": 103.5, "close": 103.6, "volume": 1200},
+                    "BETA":  {"time": "09:40", "open": 194.2, "high": 194.25, "low": 193.4, "close": 193.5, "volume": 85000},
+                    "GAMMA": {"time": "09:40", "open": 195.1, "high": 195.15, "low": 194.1, "close": 194.2, "volume": 85000},
+                    "DELTA": {"time": "09:40", "open": 195.1, "high": 195.2, "low": 194.8, "close": 194.9, "volume": 1200},
+                },
+                None, None, chain_rows=ch_40,
+            )
+            self.assertIn("new=0 tot=0", r_washout)
+
+        asyncio.run(run())
 
 
 if __name__ == "__main__":
