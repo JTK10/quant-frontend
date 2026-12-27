@@ -114,6 +114,7 @@ const NAV_ITEMS: any[] = [
   { href: "/intraday-boost", icon: Zap, label: "Intraday Boost", color: "#22d3ee", rgb: "34,211,238" },
   { href: "/intraday-boost-2", icon: Zap, label: "Intraday Boost 2", color: "#34d399", rgb: "52,211,153" },
   { href: "/neo", icon: Radar, label: "Neo", color: "#a78bfa", rgb: "167,139,250" },
+  { href: "/neo-carbon", icon: Crosshair, label: "Neo Carbon", color: "#10b981", rgb: "16,185,129" },
   { href: "/nifty-signals", icon: Target, label: "Nifty Signals", color: "#22d3ee", rgb: "34,211,238" },
   { href: "/sector", icon: BarChart2, label: "Sector Scope", color: "#fce205", rgb: "252,226,5" },
   { href: "/charts", icon: BarChart2, label: "Charts", color: "#38bdf8", rgb: "56,189,248" },
