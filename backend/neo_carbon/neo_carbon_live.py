@@ -30,6 +30,8 @@ under source='neo_carbon_signals'.
 """
 from __future__ import annotations
 
+import argparse
+import asyncio
 import json
 import math
 import os
@@ -111,9 +113,22 @@ def _prev_hm(hm: str, mins: int = 5) -> str:
     return f"{tot // 60:02d}:{tot % 60:02d}"
 
 
-def _parse_pb_bars(raw_b: Any) -> dict[str, BarTuple]:
+def _parse_pb_bars(raw_b: Any, default_hm: str | None = None) -> dict[str, BarTuple]:
     out: dict[str, BarTuple] = {}
     if isinstance(raw_b, dict):
+        # Single live completed candle dict from ocelot.py: {"time": "09:15", "open": ..., "high": ..., "low": ..., "close": ..., "volume": ...}
+        if any(k in raw_b for k in ("open", "close", "o", "c")):
+            hm = str(raw_b.get("time") or raw_b.get("hm") or default_hm or "").strip()[:5]
+            if len(hm) == 5 and hm[2] == ":":
+                o_r = raw_b.get("open", raw_b.get("o"))
+                h_r = raw_b.get("high", raw_b.get("h"))
+                l_r = raw_b.get("low", raw_b.get("l"))
+                c_r = raw_b.get("close", raw_b.get("c"))
+                v_r = raw_b.get("volume", raw_b.get("vol", raw_b.get("v", 0.0)))
+                if all(_finite(x) and float(x) > 0 for x in (o_r, h_r, l_r, c_r)):
+                    vf = float(v_r) if (_finite(v_r) and float(v_r) >= 0) else 0.0
+                    out[hm] = (float(o_r), float(h_r), float(l_r), float(c_r), vf)
+            return out
         for hm_k, vals in raw_b.items():
             if isinstance(vals, (list, tuple)) and len(vals) >= 4:
                 off = 1 if isinstance(vals[0], str) else 0
@@ -279,30 +294,43 @@ def _extract_chain_map(chain_rows: list[Any] | None) -> dict[str, tuple[str, dic
     """Group ocelot chain_rows into front-expiry sym -> (exp, {(strike, leg): (oi, vol)})."""
     by_sym_exp: dict[str, dict[str, dict[tuple[float, str], tuple[float, float]]]] = defaultdict(lambda: defaultdict(dict))
     for row in chain_rows or []:
-        if isinstance(row, dict):
-            sym = str(row.get("symbol") or row.get("sym") or "").upper()
-            exp = str(row.get("expiry") or "")[:10]
-            k = float(row.get("strike") or 0)
-            leg = str(row.get("leg") or row.get("instrument_type") or "").upper()
-            oi = float(row.get("oi") or 0)
-            vol = float(row.get("volume") or row.get("vol") or 0)
-        elif isinstance(row, (list, tuple)) and len(row) >= 6:
-            sym = str(row[0]).upper()
-            exp = str(row[1])[:10]
-            k = float(row[2] or 0)
-            leg = str(row[3]).upper()
-            oi = float(row[4] or 0)
-            vol = float(row[5] or 0)
-        else:
+        try:
+            if isinstance(row, dict):
+                sym = str(row.get("symbol") or row.get("sym") or "").strip().upper()
+                exp = str(row.get("expiry") or "")[:10]
+                k = float(row.get("strike") or 0)
+                leg = str(row.get("leg") or row.get("instrument_type") or "").strip().upper()
+                oi = float(row.get("oi") or 0)
+                vol = float(row.get("volume") or row.get("vol") or 0)
+            elif isinstance(row, (list, tuple)) and len(row) >= 11 and str(row[4] or "").strip().upper() in ("CE", "PE"):
+                # 17-col ocelot tuple: (cut_ts, symbol, expiry, strike, leg, spot, ltp, close, oi, prev_oi, volume, ...)
+                sym = str(row[1] or "").strip().upper()
+                exp = str(row[2] or "")[:10]
+                k = float(row[3] or 0)
+                leg = str(row[4] or "").strip().upper()
+                oi = float(row[8] or 0)
+                vol = float(row[10] or 0)
+            elif isinstance(row, (list, tuple)) and len(row) >= 6:
+                sym = str(row[0] or "").strip().upper()
+                exp = str(row[1] or "")[:10]
+                k = float(row[2] or 0)
+                leg = str(row[3] or "").strip().upper()
+                oi = float(row[4] or 0)
+                vol = float(row[5] or 0)
+            else:
+                continue
+        except (IndexError, TypeError, ValueError):
             continue
-        if sym and k > 0 and leg in ("CE", "PE"):
-            by_sym_exp[sym][exp][(k, leg)] = (oi, vol)
+        if sym and leg in ("CE", "PE") and math.isfinite(k) and k > 0 and math.isfinite(oi) and oi >= 0:
+            vf = vol if (math.isfinite(vol) and vol >= 0) else 0.0
+            by_sym_exp[sym][exp][(k, leg)] = (oi, vf)
 
     out: dict[str, tuple[str, dict[tuple[float, str], tuple[float, float]]]] = {}
     for sym, emap in by_sym_exp.items():
         non_empty = [e for e in emap if e]
         fexp = min(non_empty) if non_empty else ""
-        out[sym] = (fexp, emap[fexp])
+        if fexp in emap:
+            out[sym] = (fexp, emap[fexp])
     return out
 
 
@@ -558,8 +586,15 @@ def evaluate_cut_bars(
 def _build_payload(day: str, cut_hm: str) -> dict[str, Any]:
     sigs = list(_state["signals"])
     peak_n = sum(1 for s in sigs if s.get("is_peak"))
+    bulls = sum(1 for s in sigs if s["side"] == "BULL")
+    bears = sum(1 for s in sigs if s["side"] == "BEAR")
     return {
         "source": "neo_carbon_signals",
+        "cap": "NEO_CARBON",
+        "name": "NEO_CARBON",
+        "side": "BULL" if bulls > bears else ("BEAR" if bears > bulls else "NEUTRAL"),
+        "date": day,
+        "sig_date": day.replace("-", ""),
         "day": day,
         "cut": cut_hm,
         "last_bar": _state["last_bar"] or "",
@@ -567,8 +602,8 @@ def _build_payload(day: str, cut_hm: str) -> dict[str, Any]:
         "summary": {
             "total": len(sigs),
             "peak": peak_n,
-            "bulls": sum(1 for s in sigs if s["side"] == "BULL"),
-            "bears": sum(1 for s in sigs if s["side"] == "BEAR"),
+            "bulls": bulls,
+            "bears": bears,
             "armed": len(_state["armed"]),
             "bull_breadth": _state["bull_breadth"],
             "bear_breadth": _state["bear_breadth"],
@@ -586,7 +621,53 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     tmp.replace(path)
 
 
-def _restore_today_state(day: str) -> None:
+def _serialize_oi_0915(oi_map: dict[str, tuple[str, dict[tuple[float, str], float]]]) -> dict[str, Any]:
+    return {
+        sym: {"exp": exp, "s": [[k, leg, oi] for (k, leg), oi in smap.items()]}
+        for sym, (exp, smap) in oi_map.items()
+    }
+
+
+def _deserialize_oi_0915(raw: dict[str, Any]) -> dict[str, tuple[str, dict[tuple[float, str], float]]]:
+    out: dict[str, tuple[str, dict[tuple[float, str], float]]] = {}
+    for sym, rec in (raw or {}).items():
+        if not isinstance(rec, dict):
+            continue
+        exp = str(rec.get("exp") or "")
+        smap: dict[tuple[float, str], float] = {}
+        for item in rec.get("s") or []:
+            if isinstance(item, (list, tuple)) and len(item) >= 3:
+                smap[(float(item[0]), str(item[1]).upper())] = float(item[2])
+        if smap:
+            out[str(sym).upper()] = (exp, smap)
+    return out
+
+
+def _hydrate_today_bars_from_pb(day: str, max_hm: str, pb_dir: Path = PB_DIR) -> None:
+    pb_fp = pb_dir / f"v2_{day}.json"
+    if not pb_fp.exists():
+        return
+    try:
+        raw = json.loads(pb_fp.read_text(encoding="utf-8")).get("bars") or {}
+    except Exception:
+        return
+    for sym_raw, b_raw in raw.items():
+        sym = str(sym_raw).upper()
+        parsed = {hm: bt for hm, bt in _parse_pb_bars(b_raw).items() if "09:15" <= hm <= max_hm and hm <= "15:25"}
+        if parsed:
+            dest = _state["bars"].setdefault(sym, {})
+            for hm, bt in parsed.items():
+                dest.setdefault(hm, bt)
+
+
+def _restore_today_state(day: str, max_hm: str = "15:25") -> None:
+    _hydrate_today_bars_from_pb(day, max_hm)
+    oi_fp = ROOT / f"oi0915_{day}.json"
+    if oi_fp.exists():
+        try:
+            _state["oi_0915"] = _deserialize_oi_0915(json.loads(oi_fp.read_text(encoding="utf-8")))
+        except Exception:
+            pass
     fp = ROOT / f"{day}.json"
     if not fp.exists():
         return
@@ -595,12 +676,35 @@ def _restore_today_state(day: str) -> None:
         if saved.get("day") != day:
             return
         _state["armed"] = list(saved.get("armed") or [])
+        if isinstance(saved.get("armed_state"), dict):
+            _state["armed_state"] = {str(k).upper(): dict(v) for k, v in saved["armed_state"].items() if isinstance(v, dict)}
         _state["signals"] = list(saved.get("signals") or [])
         _state["signal_keys"] = {(s["sym"], s["side"]) for s in _state["signals"]}
         _state["last_cut"] = saved.get("cut")
         _state["last_bar"] = saved.get("last_bar")
     except Exception:
         pass
+
+
+async def _publish_ords(client: Any, cfg: dict[str, Any] | None, ords_token: Any, payload: dict[str, Any]) -> bool:
+    if not cfg or client is None or ords_token is None:
+        return False
+    body = json.dumps(payload, separators=(",", ":"), allow_nan=False)
+    for attempt in range(2):
+        try:
+            tok = await ords_token(client, cfg)
+            r = await client.post(
+                cfg["base"] + cfg["path"],
+                content=body,
+                headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"},
+                timeout=12,
+            )
+            if r.status_code in (200, 201):
+                return True
+        except Exception:
+            if attempt == 0:
+                await asyncio.sleep(0.3)
+    return False
 
 
 async def on_cut(
@@ -620,41 +724,188 @@ async def on_cut(
     if _state["day"] != day:
         _state.clear()
         _state.update(_fresh_state(day))
-        _seed_prior_context(day)
-        _restore_today_state(day)
+        await asyncio.to_thread(_seed_prior_context, day)
+        await asyncio.to_thread(_restore_today_state, day, bar_hm)
     elif not _state["ready"]:
-        _seed_prior_context(day)
+        await asyncio.to_thread(_seed_prior_context, day)
 
-    # Merge incoming ocelot candles into _state["bars"]
+    # Merge incoming ocelot candles into _state["bars"] (strictly causal <= bar_hm)
     for sym_raw, b_raw in (candles or {}).items():
-        sym = str(sym_raw).upper()
-        parsed = _parse_pb_bars(b_raw)
+        sym = str(sym_raw).strip().upper()
+        if not sym:
+            continue
+        parsed = _parse_pb_bars(b_raw, default_hm=bar_hm)
         if parsed:
-            _state["bars"].setdefault(sym, {}).update(parsed)
+            dest = _state["bars"].setdefault(sym, {})
+            for hm, bt in parsed.items():
+                if "09:15" <= hm <= bar_hm and hm <= "15:25":
+                    dest[hm] = bt
 
     live_chain = _extract_chain_map(chain_rows)
-    if bar_hm >= "09:15":
+    if bar_hm < "09:15" and cut_hm == "09:15" and live_chain:
+        for sym, (exp, smap) in live_chain.items():
+            if sym not in _state["oi_0915"]:
+                _state["oi_0915"][sym] = (exp, {kl: ov[0] for kl, ov in smap.items()})
+        _state["prev_chain_vol"] = {s: {kl: ov[1] for kl, ov in sm.items()} for s, (_, sm) in live_chain.items()}
+        _state["oi_syms"] = len(live_chain)
+        if _state["oi_0915"]:
+            _atomic_write_json(ROOT / f"oi0915_{day}.json", _serialize_oi_0915(_state["oi_0915"]))
+    elif bar_hm >= "09:15":
         evaluate_cut_bars(day, bar_hm, _state["bars"], live_chain)
+        if bar_hm <= "09:25" and _state["oi_0915"]:
+            _atomic_write_json(ROOT / f"oi0915_{day}.json", _serialize_oi_0915(_state["oi_0915"]))
 
     _state["last_cut"] = cut_hm
     payload = _build_payload(day, cut_hm)
-    _atomic_write_json(ROOT / f"{day}.json", payload)
+    save_doc = dict(payload)
+    save_doc["armed_state"] = _state["armed_state"]
+    _atomic_write_json(ROOT / f"{day}.json", save_doc)
 
-    pub_ok = False
-    try:
-        tok = await ords_token(client, cfg)
-        r = await client.post(
-            cfg["base"] + cfg["path"],
-            content=json.dumps(payload, separators=(",", ":")),
-            headers={"Authorization": "Bearer " + tok, "Content-Type": "application/json"},
-            timeout=20,
-        )
-        pub_ok = r.status_code in (200, 201)
-    except Exception:
-        pub_ok = False
+    pub_ok = await _publish_ords(client, cfg, ords_token, payload)
 
     return {
         "day": day, "cut": cut_hm, "bar": bar_hm,
         "armed": len(_state["armed"]), "signals": len(_state["signals"]),
         "pub": pub_ok,
     }
+
+
+def _load_pallas_snap(fp: Path) -> tuple[dict[str, tuple[str, dict[tuple[float, str], tuple[float, float]]]], dict[str, Any]]:
+    doc = json.loads(fp.read_text(encoding="utf-8"))
+    top_exp = str(doc.get("expiry") or "")[:10]
+    p_candles = doc.get("candles") if isinstance(doc.get("candles"), dict) else {}
+    out: dict[str, tuple[str, dict[tuple[float, str], tuple[float, float]]]] = {}
+    quotes = doc.get("quotes")
+    if isinstance(quotes, dict) and quotes:
+        for sym, rows in quotes.items():
+            if not isinstance(rows, list):
+                continue
+            by_exp: dict[str, dict[tuple[float, str], tuple[float, float]]] = {}
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                try:
+                    k = float(r.get("strike") or 0)
+                    leg = str(r.get("leg") or "").strip().upper()
+                    oi = float(r.get("oi") or 0)
+                    vol = float(r.get("volume") or r.get("vol") or 0)
+                    exp = str(r.get("expiry") or top_exp or "")[:10]
+                except (TypeError, ValueError):
+                    continue
+                if k > 0 and leg in ("CE", "PE") and oi >= 0:
+                    by_exp.setdefault(exp, {})[(k, leg)] = (oi, max(0.0, vol))
+            if by_exp:
+                fexp = min(by_exp)
+                out[str(sym).upper()] = (fexp, by_exp[fexp])
+        if out:
+            return out, p_candles
+
+    chains = doc.get("chains")
+    if isinstance(chains, dict) and chains:
+        for sym, rows in chains.items():
+            if not isinstance(rows, list):
+                continue
+            smap: dict[tuple[float, str], tuple[float, float]] = {}
+            for r in rows:
+                if isinstance(r, (list, tuple)) and len(r) >= 4:
+                    try:
+                        k = float(r[0] or 0)
+                        leg = str(r[1] or "").strip().upper()
+                        oi = float(r[3] or 0)
+                        vol = float(r[5] if len(r) > 5 else (r[4] if len(r) > 4 else 0)) or 0.0
+                    except (TypeError, ValueError):
+                        continue
+                    if k > 0 and leg in ("CE", "PE") and oi >= 0:
+                        smap[(k, leg)] = (oi, max(0.0, vol))
+            if smap:
+                out[str(sym).upper()] = (top_exp, smap)
+    return out, p_candles
+
+
+async def _run_backfill(days_filter: list[str] | None, publish_ords: bool) -> None:
+    p_days = sorted({fp.name[:8] for fp in PALLAS_DIR.glob("2026*.json")})
+    pb_days = {fp.name[3:13] for fp in PB_DIR.glob("v2_*.json")}
+    eval_days = [
+        (f"{y[:4]}-{y[4:6]}-{y[6:8]}", y)
+        for y in p_days
+        if f"{y[:4]}-{y[4:6]}-{y[6:8]}" in pb_days and (PALLAS_DIR / f"{y}-0915.json").exists()
+    ]
+    if days_filter:
+        wanted = set(days_filter)
+        eval_days = [(d, y) for d, y in eval_days if d in wanted]
+
+    client = cfg = ords_token_fn = None
+    if publish_ords:
+        import httpx
+        import ocelot
+        cfg = ocelot.ords_cfg()
+        ords_token_fn = ocelot.ords_token
+        client = httpx.AsyncClient()
+
+    try:
+        for day, ymd in eval_days:
+            _state.clear()
+            _state.update(_fresh_state(day))
+            _seed_prior_context(day, PB_DIR)
+            raw_t = json.loads((PB_DIR / f"v2_{day}.json").read_text(encoding="utf-8")).get("bars") or {}
+            full_day_bars = {str(s).upper(): _parse_pb_bars(v) for s, v in raw_t.items()}
+
+            snaps_hm: dict[str, dict[str, tuple[str, dict[tuple[float, str], tuple[float, float]]]]] = {}
+            for fp in sorted(PALLAS_DIR.glob(f"{ymd}-*.json")):
+                hhmm = fp.stem.split("-")[1]
+                cut_or_bar_hm = f"{hhmm[:2]}:{hhmm[2:]}"
+                if "09:15" <= cut_or_bar_hm <= "15:30":
+                    cmap, p_candles = _load_pallas_snap(fp)
+                    snaps_hm[cut_or_bar_hm] = cmap
+                    # Also merge any completed 5m bars from Pallas snapshot (fills 14:50..15:25 EOD bars)
+                    bar_default = _prev_hm(cut_or_bar_hm, 5)
+                    for sym_r, c_raw in p_candles.items():
+                        sym_u = str(sym_r).strip().upper()
+                        for hm_c, bt_c in _parse_pb_bars(c_raw, default_hm=bar_default).items():
+                            if "09:15" <= hm_c <= "15:25":
+                                full_day_bars.setdefault(sym_u, {}).setdefault(hm_c, bt_c)
+
+            all_hms = sorted({hm for bm in full_day_bars.values() for hm in bm.keys() if "09:15" <= hm <= "15:25"})
+            for hm in all_hms:
+                for sym, bm in full_day_bars.items():
+                    if hm in bm:
+                        _state["bars"].setdefault(sym, {})[hm] = bm[hm]
+                evaluate_cut_bars(day, hm, _state["bars"], snaps_hm.get(hm) or {})
+
+            if _state["oi_0915"]:
+                _atomic_write_json(ROOT / f"oi0915_{day}.json", _serialize_oi_0915(_state["oi_0915"]))
+
+            cut_hm = _next_hm(all_hms[-1], 5) if all_hms else "15:25"
+            payload = _build_payload(day, min(cut_hm, "15:25"))
+            save_doc = dict(payload)
+            save_doc["armed_state"] = _state["armed_state"]
+            _atomic_write_json(ROOT / f"{day}.json", save_doc)
+            ok = False
+            if publish_ords:
+                ok = await _publish_ords(client, cfg, ords_token_fn, payload)
+            print(json.dumps({
+                "day": day,
+                "ords_published": ok,
+                "summary": payload["summary"],
+                "armed": payload["armed"],
+                "signals": payload["signals"],
+            }, indent=2))
+    finally:
+        if client is not None:
+            await client.aclose()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Neo Carbon Live & Backfill CLI")
+    ap.add_argument("--backfill", action="store_true", help="Replay session(s) from pallas/input + rusty_pullback_data")
+    ap.add_argument("--days", nargs="*", help="Optional YYYY-MM-DD day(s) to backfill")
+    ap.add_argument("--publish-ords", action="store_true", help="Publish backfilled payload to Oracle ORDS")
+    args = ap.parse_args()
+    if args.backfill:
+        asyncio.run(_run_backfill(args.days, args.publish_ords))
+        return
+    ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

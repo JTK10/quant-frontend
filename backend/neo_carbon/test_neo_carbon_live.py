@@ -144,6 +144,35 @@ class TestNeoCarbonLive(unittest.TestCase):
         self.assertEqual(nc._state["signals"][0]["entry_hm"], "10:40")
         self.assertFalse(nc._state["signals"][0]["is_peak"])
 
+    def test_ocelot_17col_chain_rows_and_live_candle_dict_and_ords_envelope(self) -> None:
+        # Exact 17-col ocelot tuple: (cut_ts, symbol, expiry, strike, leg, spot, ltp, close, oi, prev_oi, volume, ...)
+        rows_17 = [
+            ("2026-12-28 09:30:00", "BULLX", "2026-12-29", 1010.0, "CE", 1020.0, 25.0, 24.0, 9000, 10000, 3000, 0, 0, 0, 0, 0, 0),
+            ("2026-12-28 09:30:00", "BULLX", "2026-12-29", 1010.0, "PE", 1020.0, 18.0, 19.0, 18000, 10000, 1000, 0, 0, 0, 0, 0, 0),
+            # Next-month expiry must be ignored in favor of front expiry 2026-12-29
+            ("2026-12-28 09:30:00", "BULLX", "2027-01-29", 1010.0, "CE", 1020.0, 45.0, 44.0, 99999, 99999, 500, 0, 0, 0, 0, 0, 0),
+            # Malformed row must not raise ValueError
+            ("2026-12-28 09:30:00", "BULLX", "2026-12-29", "BAD_STRIKE", "CE", 0, 0, 0, 0, 0, 0),
+        ]
+        cmap = nc._extract_chain_map(rows_17)
+        self.assertIn("BULLX", cmap)
+        self.assertEqual(cmap["BULLX"][0], "2026-12-29")
+        self.assertEqual(cmap["BULLX"][1][(1010.0, "CE")], (9000.0, 3000.0))
+        self.assertEqual(cmap["BULLX"][1][(1010.0, "PE")], (18000.0, 1000.0))
+
+        # Single live completed candle dict from ocelot.py
+        parsed_c = nc._parse_pb_bars(
+            {"time": "09:25", "open": 1016.0, "high": 1022.0, "low": 1015.0, "close": 1020.0, "volume": 45000}
+        )
+        self.assertEqual(parsed_c, {"09:25": (1016.0, 1022.0, 1015.0, 1020.0, 45000.0)})
+
+        # ORDS envelope must include sig_date & date so /api/neo-carbon ?sig_date=YYYYMMDD finds it
+        payload = nc._build_payload("2026-12-28", "09:30")
+        self.assertEqual(payload["source"], "neo_carbon_signals")
+        self.assertEqual(payload["sig_date"], "20261228")
+        self.assertEqual(payload["date"], "2026-12-28")
+        self.assertEqual(payload["day"], "2026-12-28")
+
 
 if __name__ == "__main__":
     unittest.main()
